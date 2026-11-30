@@ -78,6 +78,13 @@ const HALF_HOUR_TIME_SLOTS: string[] = [
 
 const deg2rad = (deg: number) => deg * (Math.PI / 180);
 
+// Format canonical ISO YYYY-MM-DD date to Israeli DD/MM/YYYY display format
+const formatIsoToDisplayDate = (isoDate: string): string => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  if (!match) return isoDate;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+};
+
 const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
   const R = 6371;
   const dLat = deg2rad(lat2 - lat1);
@@ -1274,25 +1281,43 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose }) => {
                         <Calendar size={12} className="text-themePrimary" aria-hidden="true" />
                         <span>{isHe ? 'תאריך האירוע *' : 'Event Date *'}</span>
                       </label>
-                      <input
-                        id="cart-event-date"
-                        type="date"
-                        value={eventDate}
-                        min={validation.leadTimeInfo.minDateInputValue}
-                        onChange={(e) => {
-                          setEventDate(e.target.value);
-                          markTouched('eventDate');
-                        }}
-                        onBlur={() => markTouched('eventDate')}
-                        aria-invalid={shouldShowFieldError('eventDate', eventDate)}
-                        aria-describedby={
-                          shouldShowFieldError('eventDate', eventDate) ? 'err-eventDate' : 'hint-eventDate'
-                        }
-                        className={`w-full bg-themeBg border rounded-lg p-2 text-sm outline-none text-themeText font-sans ${shouldShowFieldError('eventDate', eventDate)
+                      <div
+                        className={`relative w-full bg-themeBg border rounded-lg p-2 text-sm text-themeText font-sans flex items-center justify-between gap-2 focus-within:border-themePrimary ${shouldShowFieldError('eventDate', eventDate)
                           ? 'border-red-500'
-                          : 'border-themeText/20 focus:border-themePrimary'
+                          : 'border-themeText/20'
                           }`}
-                      />
+                      >
+                        <span
+                          dir="ltr"
+                          className={eventDate ? 'text-themeText font-medium' : 'text-themeText/45'}
+                        >
+                          {eventDate ? formatIsoToDisplayDate(eventDate) : 'dd/mm/yyyy'}
+                        </span>
+                        <Calendar size={15} className="text-themeText/55 shrink-0" aria-hidden="true" />
+                        <input
+                          id="cart-event-date"
+                          type="date"
+                          value={eventDate}
+                          min={validation.leadTimeInfo.minDateInputValue}
+                          onChange={(e) => {
+                            setEventDate(e.target.value);
+                            markTouched('eventDate');
+                          }}
+                          onClick={(e) => {
+                            try {
+                              (e.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+                            } catch {
+                              // Ignore browsers that block or do not implement showPicker
+                            }
+                          }}
+                          onBlur={() => markTouched('eventDate')}
+                          aria-invalid={shouldShowFieldError('eventDate', eventDate)}
+                          aria-describedby={
+                            shouldShowFieldError('eventDate', eventDate) ? 'err-eventDate' : 'hint-eventDate'
+                          }
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        />
+                      </div>
                     </div>
                     <div>
                       <label
@@ -1324,8 +1349,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose }) => {
                   </div>
                   <p id="hint-eventDate" className="text-[11px] text-themeText/70 -mt-1.5">
                     {isHe
-                      ? `נדרשת התראה מראש של ${appConfig.lead_time_hours || 48} שעות (שעון ישראל). מועד מוקדם ביותר: ${validation.leadTimeInfo.earliestAllowedDate} (${validation.leadTimeInfo.earliestAllowedTime}).`
-                      : `Requires ${appConfig.lead_time_hours || 48}h advance notice (Israel time). Earliest: ${validation.leadTimeInfo.earliestAllowedDate} ${validation.leadTimeInfo.earliestAllowedTime}.`}
+                      ? `נדרשת התראה מראש של ${appConfig.lead_time_hours || 48} שעות (שעון ישראל). מועד מוקדם ביותר: ${formatIsoToDisplayDate(validation.leadTimeInfo.earliestAllowedDate)} (${validation.leadTimeInfo.earliestAllowedTime}).`
+                      : `Requires ${appConfig.lead_time_hours || 48}h advance notice (Israel time). Earliest: ${formatIsoToDisplayDate(validation.leadTimeInfo.earliestAllowedDate)} ${validation.leadTimeInfo.earliestAllowedTime}.`}
                   </p>
                   {shouldShowFieldError('eventDate', eventDate) && (
                     <p id="err-eventDate" role="alert" className="text-xs text-red-700 font-bold -mt-1">
