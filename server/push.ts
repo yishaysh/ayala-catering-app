@@ -129,6 +129,7 @@ export async function sendOwnerPush(params: {
     const requestOptions: RequestOptions = {
       timeout: PUSH_SOCKET_TIMEOUT_MS,
       TTL: PUSH_TTL_SECONDS,
+      urgency: 'high',
       vapidDetails: {
         subject: vapidSubject,
         publicKey: vapidPublicKey,

@@ -45,13 +45,16 @@ self.addEventListener('push', (event) => {
       ? payload.body.trim()
       : '';
 
+  const tag = typeof payload.tag === 'string' && payload.tag.trim() ? payload.tag.trim() : undefined;
   const options = {
     body,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     dir: 'rtl',
     lang: 'he',
-    tag: typeof payload.tag === 'string' && payload.tag.trim() ? payload.tag.trim() : undefined,
+    vibrate: [200, 100, 200],
+    tag,
+    renotify: Boolean(tag),
     data: {
       orderId,
       url: targetUrl,
