@@ -15,8 +15,19 @@ import {
     ThemeConfig,
 } from '../types';
 import { useStore, translations, getLocalizedItem, type Translations } from '../store';
-import { Pencil, Save, X, LogOut, Plus, Minus, Calculator, Settings, ChevronDown, ChevronUp, ToggleRight, ToggleLeft, Upload, Image as ImageIcon, Loader2, Tag, Trash2, Users, Truck, Palette, Award, ShoppingBag, Calendar, MessageSquare, Check, CheckCheck, FileText, AlertTriangle, Copy, RefreshCw, BarChart3, Clock, Package } from 'lucide-react';
-import { api } from '../lib/api';
+import { Pencil, Save, X, LogOut, Plus, Minus, Calculator, Settings, ChevronDown, ChevronUp, ToggleRight, ToggleLeft, Upload, Image as ImageIcon, Loader2, Tag, Trash2, Users, Truck, Palette, Award, ShoppingBag, Calendar, MessageSquare, Check, CheckCheck, FileText, AlertTriangle, Copy, RefreshCw, BarChart3, Clock, Package, Bell, BellOff, Smartphone, Send } from 'lucide-react';
+import { api, type PushDeviceInfo } from '../lib/api';
+import {
+    getCurrentBrowserSubscription,
+    getPushPermissionState,
+    inferDefaultDeviceLabel,
+    isIosDevice,
+    isStandaloneMode,
+    isWebPushSupported,
+    subscribeCurrentDevice,
+    unsubscribeCurrentDevice,
+    type PushPermissionState,
+} from '../lib/push';
 import { auditMenuCatalog, evaluateKosherStatus, type KosherStatusEvaluation } from '../../shared/media';
 import { DEFAULT_CONTACT_CONFIG, DIETARY_TAG_OPTIONS } from '../../shared/config';
 import { useBackButton } from '../hooks/useBackButton';
@@ -107,6 +118,178 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, initialT
     });
     const [blockedDatesInput, setBlockedDatesInput] = useState('');
     const [packagesDraft, setPackagesDraft] = useState<EventPackage[]>([]);
+
+    // Web Push notification management state
+    const [pushLoading, setPushLoading] = useState(false);
+    const [pushBusy, setPushBusy] = useState(false);
+    const [pushTesting, setPushTesting] = useState(false);
+    const [pushRemovingId, setPushRemovingId] = useState<string | null>(null);
+    const [pushConfigured, setPushConfigured] = useState<boolean>(false);
+    const [pushVapidKey, setPushVapidKey] = useState<string | null>(null);
+    const [pushDevices, setPushDevices] = useState<PushDeviceInfo[]>([]);
+    const [currentPushEndpoint, setCurrentPushEndpoint] = useState<string | null>(null);
+    const [pushPermission, setPushPermission] = useState<PushPermissionState>(() => getPushPermissionState());
+    const [pushDeviceLabel, setPushDeviceLabel] = useState<string>(() => inferDefaultDeviceLabel());
+    const [pushNotice, setPushNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+    const loadPushStatus = useCallback(async () => {
+        setPushLoading(true);
+        try {
+            const [serverRes, browserSub] = await Promise.all([
+                api.fetchAdminPushStatus(),
+                getCurrentBrowserSubscription(),
+            ]);
+            setPushConfigured(Boolean(serverRes.configured));
+            setPushVapidKey(serverRes.vapidPublicKey || null);
+            setPushDevices(Array.isArray(serverRes.devices) ? serverRes.devices : []);
+            setCurrentPushEndpoint(browserSub?.endpoint || null);
+            setPushPermission(getPushPermissionState());
+        } catch (err) {
+            console.error('Error loading push notification status:', err);
+        } finally {
+            setPushLoading(false);
+        }
+    }, []);
+
+    const isIosOutsidePwa = isIosDevice() && !isStandaloneMode();
+    const webPushSupported = isWebPushSupported();
+    const isCurrentDeviceRegistered = Boolean(
+        currentPushEndpoint &&
+        pushDevices.some((device) => device.endpoint === currentPushEndpoint && device.active)
+    );
+
+    const pushStatusMode: 'needs_install' | 'unsupported' | 'unconfigured' | 'denied' | 'on' | 'off' = (() => {
+        if (isIosOutsidePwa) return 'needs_install';
+        if (!webPushSupported) return 'unsupported';
+        if (!pushConfigured || !pushVapidKey) return 'unconfigured';
+        if (pushPermission === 'denied') return 'denied';
+        if (isCurrentDeviceRegistered) return 'on';
+        return 'off';
+    })();
+
+    const handleEnablePush = async () => {
+        if (!pushVapidKey) return;
+        setPushBusy(true);
+        setPushNotice(null);
+        try {
+            const { subscription } = await subscribeCurrentDevice(pushVapidKey, pushDeviceLabel);
+            setCurrentPushEndpoint(subscription.endpoint);
+            setPushPermission(getPushPermissionState());
+            await loadPushStatus();
+            setPushNotice({
+                type: 'success',
+                text: language === 'he'
+                    ? 'התראות Push הופעלו בהצלחה במכשיר זה.'
+                    : 'Push notifications enabled on this device.',
+            });
+        } catch (err) {
+            setPushPermission(getPushPermissionState());
+            setPushNotice({
+                type: 'error',
+                text: getErrorMessage(
+                    err,
+                    language === 'he' ? 'הפעלת ההתראות נכשלה.' : 'Failed enabling push notifications.'
+                ),
+            });
+        } finally {
+            setPushBusy(false);
+        }
+    };
+
+    const handleDisablePush = async () => {
+        setPushBusy(true);
+        setPushNotice(null);
+        try {
+            await unsubscribeCurrentDevice();
+            setCurrentPushEndpoint(null);
+            await loadPushStatus();
+            setPushNotice({
+                type: 'info',
+                text: language === 'he'
+                    ? 'התראות Push כובו במכשיר זה.'
+                    : 'Push notifications disabled on this device.',
+            });
+        } catch (err) {
+            setPushNotice({
+                type: 'error',
+                text: getErrorMessage(
+                    err,
+                    language === 'he' ? 'כיבוי ההתראות נכשל.' : 'Failed disabling push notifications.'
+                ),
+            });
+        } finally {
+            setPushBusy(false);
+        }
+    };
+
+    const handleSendTestPush = async () => {
+        setPushTesting(true);
+        setPushNotice(null);
+        try {
+            const res = await api.sendAdminTestPush();
+            await loadPushStatus();
+            if (!res.configured) {
+                setPushNotice({
+                    type: 'error',
+                    text: language === 'he'
+                        ? 'שירות התראות Push אינו מוגדר בשרת.'
+                        : 'Push service is not configured on the server.',
+                });
+            } else if (res.sent > 0) {
+                setPushNotice({
+                    type: 'success',
+                    text: language === 'he'
+                        ? `נשלחה התראת בדיקה בהצלחה ל-${res.sent} מכשיר/ים${res.failed > 0 ? ` (${res.failed} נכשלו)` : ''}.`
+                        : `Test notification sent to ${res.sent} device(s)${res.failed > 0 ? ` (${res.failed} failed)` : ''}.`,
+                });
+            } else {
+                setPushNotice({
+                    type: 'error',
+                    text: language === 'he'
+                        ? `לא נשלחו התראות (ניסיונות: ${res.attempted}, כישלונות: ${res.failed}).`
+                        : `No notifications delivered (attempted: ${res.attempted}, failed: ${res.failed}).`,
+                });
+            }
+        } catch (err) {
+            setPushNotice({
+                type: 'error',
+                text: getErrorMessage(
+                    err,
+                    language === 'he' ? 'שליחת התראת הבדיקה נכשלה.' : 'Failed sending test push notification.'
+                ),
+            });
+        } finally {
+            setPushTesting(false);
+        }
+    };
+
+    const handleRemovePushDevice = async (device: PushDeviceInfo) => {
+        setPushRemovingId(device.id);
+        setPushNotice(null);
+        try {
+            if (currentPushEndpoint && device.endpoint === currentPushEndpoint) {
+                await unsubscribeCurrentDevice();
+                setCurrentPushEndpoint(null);
+            } else {
+                await api.unsubscribeAdminPush({ id: device.id });
+            }
+            await loadPushStatus();
+            setPushNotice({
+                type: 'info',
+                text: language === 'he' ? 'המכשיר הוסר מרשימת ההתראות.' : 'Device removed from push notifications.',
+            });
+        } catch (err) {
+            setPushNotice({
+                type: 'error',
+                text: getErrorMessage(
+                    err,
+                    language === 'he' ? 'הסרת המכשיר נכשלה.' : 'Failed removing device.'
+                ),
+            });
+        } finally {
+            setPushRemovingId(null);
+        }
+    };
 
     const loadAdminReviews = useCallback(async () => {
         try {
@@ -983,7 +1166,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, initialT
         loadOrders();
         loadAdminReviews();
         loadAdminSettings();
-    }, [hydrateAdminMenu, loadCoupons, loadOrders, loadAdminReviews, loadAdminSettings]);
+        void loadPushStatus();
+    }, [hydrateAdminMenu, loadCoupons, loadOrders, loadAdminReviews, loadAdminSettings, loadPushStatus]);
 
     const cleanPhoneForWhatsapp = (phone: string) => {
         let cleaned = phone.replace(/\D/g, '');
@@ -2718,6 +2902,282 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, initialT
                                 )}
                             </div>
                         </div>
+                    </div>
+
+                    {/* Web Push Notifications on This Device */}
+                    <div className="bg-themeCardBg p-6 rounded-2xl shadow-sm border border-themeText/10 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <div className="p-1.5 bg-themePrimary/20 rounded text-themePrimary">
+                                    <Bell size={16} />
+                                </div>
+                                <h3 className="text-sm font-bold text-themeText">
+                                    {language === 'he' ? 'התראות Push במכשיר זה' : 'Push Notifications on This Device'}
+                                </h3>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                                {(() => {
+                                    const badgeMap: Record<typeof pushStatusMode, { labelHe: string; labelEn: string; cls: string }> = {
+                                        on: {
+                                            labelHe: 'פעיל במכשיר זה',
+                                            labelEn: 'Active on this device',
+                                            cls: 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30',
+                                        },
+                                        off: {
+                                            labelHe: 'כבוי במכשיר זה',
+                                            labelEn: 'Off on this device',
+                                            cls: 'bg-stone-500/15 text-themeText/80 border-themeText/20',
+                                        },
+                                        needs_install: {
+                                            labelHe: 'נדרשת התקנה למסך הבית',
+                                            labelEn: 'Add to Home Screen required',
+                                            cls: 'bg-amber-500/15 text-amber-800 border-amber-500/30',
+                                        },
+                                        denied: {
+                                            labelHe: 'חסום בהגדרות הדפדפן',
+                                            labelEn: 'Blocked in browser',
+                                            cls: 'bg-red-500/15 text-red-700 border-red-500/30',
+                                        },
+                                        unconfigured: {
+                                            labelHe: 'לא מוגדר בשרת',
+                                            labelEn: 'Not configured on server',
+                                            cls: 'bg-amber-500/15 text-amber-800 border-amber-500/30',
+                                        },
+                                        unsupported: {
+                                            labelHe: 'לא נתמך בדפדפן זה',
+                                            labelEn: 'Not supported',
+                                            cls: 'bg-stone-500/15 text-themeText/70 border-themeText/20',
+                                        },
+                                    };
+                                    const badge = badgeMap[pushStatusMode];
+                                    return (
+                                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${badge.cls}`}>
+                                            {language === 'he' ? badge.labelHe : badge.labelEn}
+                                        </span>
+                                    );
+                                })()}
+                                <button
+                                    type="button"
+                                    onClick={() => void loadPushStatus()}
+                                    disabled={pushLoading}
+                                    title={language === 'he' ? 'רענן סטטוס התראות' : 'Refresh push status'}
+                                    className="p-1.5 rounded-lg border border-themeText/15 text-themeText/75 hover:text-themeText hover:bg-themeBg/50 disabled:opacity-50"
+                                >
+                                    <RefreshCw size={14} className={pushLoading ? 'animate-spin' : ''} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <p className="text-xs text-themeText/75 leading-relaxed">
+                            {language === 'he'
+                                ? 'קבלו התראת Push מיידית לנייד או למחשב בכל פעם שלקוח שולח בקשה חדשה להצעת מחיר — גם כשהאתר סגור.'
+                                : 'Receive instant Push alerts on mobile or desktop whenever a customer submits a new quote request — even when the site is closed.'}
+                        </p>
+
+                        {pushStatusMode === 'needs_install' && (
+                            <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-themeText space-y-2">
+                                <div className="font-bold flex items-center gap-1.5 text-amber-900">
+                                    <Smartphone size={15} />
+                                    <span>
+                                        {language === 'he'
+                                            ? 'התראות באייפון/אייפד (iOS 16.4+) דורשות הוספה למסך הבית:'
+                                            : 'iOS 16.4+ requires installing to Home Screen first:'}
+                                    </span>
+                                </div>
+                                <ol className="list-decimal list-inside space-y-1 text-themeText/85 leading-relaxed">
+                                    <li>{language === 'he' ? 'פתחו את האתר בדפדפן Safari.' : 'Open this site in Safari.'}</li>
+                                    <li>{language === 'he' ? 'לחצו על כפתור השיתוף (הריבוע עם החץ למעלה) בתחתית המסך.' : 'Tap the Share button at the bottom of Safari.'}</li>
+                                    <li>{language === 'he' ? 'בחרו "הוסף למסך הבית" (Add to Home Screen) ואשרו.' : 'Choose "Add to Home Screen" and confirm.'}</li>
+                                    <li>{language === 'he' ? 'פתחו את האפליקציה מהאייקון שנוסף למסך הבית, התחברו מחדש לממשק הניהול וחזרו לכאן כדי להפעיל התראות.' : 'Open the app from your Home Screen icon, log back into Admin, and return here to enable notifications.'}</li>
+                                </ol>
+                            </div>
+                        )}
+
+                        {pushStatusMode === 'unsupported' && (
+                            <div className="p-3.5 rounded-xl bg-themeBg/60 border border-themeText/15 text-xs text-themeText/80">
+                                {language === 'he'
+                                    ? 'הדפדפן הנוכחי אינו תומך בהתראות Web Push. מומלץ להשתמש ב-Chrome, Edge, Firefox או Safari (ממסך הבית ב-iOS 16.4+).'
+                                    : 'This browser does not support Web Push notifications. Please use Chrome, Edge, Firefox, or Safari (from Home Screen on iOS 16.4+).'}
+                            </div>
+                        )}
+
+                        {pushStatusMode === 'unconfigured' && (
+                            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-themeText/85">
+                                {language === 'he'
+                                    ? 'מפתחות VAPID טרם הוגדרו במשתני הסביבה של השרת. לאחר הגדרתם ניתן יהיה להפעיל התראות ממסך זה.'
+                                    : 'VAPID keys are not configured on the server yet. Once configured, you can enable notifications here.'}
+                            </div>
+                        )}
+
+                        {pushStatusMode === 'denied' && (
+                            <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-800 space-y-1">
+                                <p className="font-bold">
+                                    {language === 'he'
+                                        ? 'הרשאת ההתראות חסומה כרגע בדפדפן או במכשיר.'
+                                        : 'Notification permission is currently blocked in your browser or OS.'}
+                                </p>
+                                <p className="text-themeText/80">
+                                    {language === 'he'
+                                        ? 'כדי להפעיל מחדש: היכנסו להגדרות האתר בדפדפן (או הגדרות המכשיר -> התראות -> איילה פשוט טעים), אפשרו התראות ורעננו את העמוד.'
+                                        : 'To re-enable: open site settings in your browser (or OS Settings -> Notifications), allow notifications for this app, and refresh.'}
+                                </p>
+                            </div>
+                        )}
+
+                        {(pushStatusMode === 'off' || pushStatusMode === 'on') && (
+                            <div className="flex flex-wrap items-end gap-3">
+                                {pushStatusMode === 'off' && (
+                                    <div className="flex-1 min-w-[180px] max-w-xs">
+                                        <label className="block text-[11px] font-bold text-themeText/75 mb-1">
+                                            {language === 'he' ? 'שם לזיהוי המכשיר (אופציונלי)' : 'Device label (optional)'}
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={pushDeviceLabel}
+                                            onChange={(e) => setPushDeviceLabel(e.target.value)}
+                                            placeholder={language === 'he' ? 'למשל: אייפון של איילה' : 'e.g. Ayala iPhone'}
+                                            className="w-full p-2 border border-themeText/20 bg-themeBg/30 rounded-lg text-xs text-themeText"
+                                        />
+                                    </div>
+                                )}
+
+                                {pushStatusMode === 'off' ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleEnablePush()}
+                                        disabled={pushBusy}
+                                        className="px-4 py-2.5 bg-themePrimary text-themeHeaderBg rounded-xl font-bold text-xs flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                                    >
+                                        {pushBusy ? <Loader2 size={14} className="animate-spin" /> : <Bell size={14} />}
+                                        <span>{language === 'he' ? 'הפעל התראות במכשיר זה' : 'Enable Notifications on This Device'}</span>
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleDisablePush()}
+                                        disabled={pushBusy}
+                                        className="px-4 py-2.5 bg-themeBg border border-themeText/20 text-themeText rounded-xl font-bold text-xs flex items-center gap-1.5 hover:bg-red-500/10 hover:text-red-700 hover:border-red-500/30 disabled:opacity-50"
+                                    >
+                                        {pushBusy ? <Loader2 size={14} className="animate-spin" /> : <BellOff size={14} />}
+                                        <span>{language === 'he' ? 'כבה התראות במכשיר זה' : 'Disable on This Device'}</span>
+                                    </button>
+                                )}
+
+                                {(pushStatusMode === 'on' || pushDevices.some((d) => d.active)) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleSendTestPush()}
+                                        disabled={pushTesting}
+                                        className="px-4 py-2.5 bg-themeHeaderBg text-themeHeaderTxt rounded-xl font-bold text-xs flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                                    >
+                                        {pushTesting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                                        <span>{language === 'he' ? 'שלח התראת בדיקה' : 'Send Test Notification'}</span>
+                                    </button>
+                                )}
+                            </div>
+                        )}
+
+                        {pushStatusMode !== 'on' && pushStatusMode !== 'off' && pushConfigured && pushDevices.some((d) => d.active) && (
+                            <div>
+                                <button
+                                    type="button"
+                                    onClick={() => void handleSendTestPush()}
+                                    disabled={pushTesting}
+                                    className="px-4 py-2 bg-themeHeaderBg text-themeHeaderTxt rounded-xl font-bold text-xs flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                                >
+                                    {pushTesting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                                    <span>{language === 'he' ? 'שלח התראת בדיקה למכשירים הרשומים' : 'Send Test to Registered Devices'}</span>
+                                </button>
+                            </div>
+                        )}
+
+                        {pushNotice && (
+                            <div
+                                className={`p-3 rounded-xl text-xs font-medium border ${
+                                    pushNotice.type === 'success'
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800'
+                                        : pushNotice.type === 'error'
+                                        ? 'bg-red-500/10 border-red-500/30 text-red-700'
+                                        : 'bg-themeBg/60 border-themeText/15 text-themeText/85'
+                                }`}
+                            >
+                                {pushNotice.text}
+                            </div>
+                        )}
+
+                        {pushDevices.length > 0 && (
+                            <div className="pt-2 border-t border-themeText/10 space-y-2">
+                                <div className="text-xs font-bold text-themeText/80">
+                                    {language === 'he'
+                                        ? `מכשירים רשומים להתראות (${pushDevices.length})`
+                                        : `Registered Push Devices (${pushDevices.length})`}
+                                </div>
+                                <div className="space-y-2">
+                                    {pushDevices.map((device) => {
+                                        const isCurrent = Boolean(currentPushEndpoint && device.endpoint === currentPushEndpoint);
+                                        const formattedLastSent = device.last_sent_at
+                                            ? new Date(device.last_sent_at).toLocaleString('he-IL', {
+                                                  dateStyle: 'short',
+                                                  timeStyle: 'short',
+                                              })
+                                            : null;
+                                        return (
+                                            <div
+                                                key={device.id}
+                                                className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-themeBg/40 border border-themeText/10 text-xs"
+                                            >
+                                                <div className="min-w-0 flex-1 space-y-0.5">
+                                                    <div className="flex flex-wrap items-center gap-1.5 font-bold text-themeText">
+                                                        <Smartphone size={13} className="text-themePrimary shrink-0" />
+                                                        <span className="truncate">
+                                                            {device.device_label || device.user_agent || (language === 'he' ? 'מכשיר ללא שם' : 'Unnamed device')}
+                                                        </span>
+                                                        {isCurrent && (
+                                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-themePrimary/20 text-themeText border border-themePrimary/40">
+                                                                {language === 'he' ? 'מכשיר זה' : 'This device'}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="text-[11px] text-themeText/65 flex flex-wrap gap-x-3 gap-y-0.5">
+                                                        <span>
+                                                            {formattedLastSent
+                                                                ? language === 'he'
+                                                                    ? `התראה אחרונה: ${formattedLastSent}`
+                                                                    : `Last sent: ${formattedLastSent}`
+                                                                : language === 'he'
+                                                                ? 'טרם נשלחו התראות'
+                                                                : 'No alerts sent yet'}
+                                                        </span>
+                                                        {device.failure_count > 0 && (
+                                                            <span className="text-amber-700">
+                                                                {language === 'he'
+                                                                    ? `שגיאות שליחה: ${device.failure_count}`
+                                                                    : `Failures: ${device.failure_count}`}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void handleRemovePushDevice(device)}
+                                                    disabled={pushRemovingId === device.id}
+                                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-red-600 hover:bg-red-500/10 border border-red-500/20 flex items-center gap-1 disabled:opacity-50 shrink-0"
+                                                >
+                                                    {pushRemovingId === device.id ? (
+                                                        <Loader2 size={12} className="animate-spin" />
+                                                    ) : (
+                                                        <Trash2 size={12} />
+                                                    )}
+                                                    <span>{language === 'he' ? 'הסר' : 'Remove'}</span>
+                                                </button>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Practical Info, Lead Time, Blocked Dates & Notification Email */}

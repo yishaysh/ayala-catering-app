@@ -52,6 +52,23 @@ const IDEMPOTENT_SCHEMA_STATEMENTS: readonly string[] = [
      hit_count INTEGER NOT NULL DEFAULT 1,
      window_start TIMESTAMPTZ NOT NULL DEFAULT NOW()
    )`,
+  `CREATE TABLE IF NOT EXISTS app_push_subscriptions (
+     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+     endpoint TEXT NOT NULL UNIQUE,
+     p256dh TEXT NOT NULL,
+     auth TEXT NOT NULL,
+     user_agent TEXT,
+     device_label VARCHAR(120),
+     active BOOLEAN NOT NULL DEFAULT TRUE,
+     failure_count INTEGER NOT NULL DEFAULT 0,
+     last_error TEXT,
+     last_sent_at TIMESTAMPTZ,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_app_push_subscriptions_active
+     ON app_push_subscriptions (active)
+     WHERE active = TRUE`,
 ];
 
 /**

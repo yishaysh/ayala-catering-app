@@ -90,6 +90,15 @@ export default function App() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
+  // Pending admin deep-link state (from push notification click or /?admin=1&order=<id>)
+  const isAdminRef = useRef<boolean>(false);
+  const pendingOpenAdminRef = useRef<boolean>(false);
+  const pendingAdminOrderIdRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    isAdminRef.current = isAdmin;
+  }, [isAdmin]);
+
   const [activeCategory, setActiveCategory] = useState<Category | null>(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
@@ -112,18 +121,81 @@ export default function App() {
       // Ignore storage failures
     }
 
+    // Inspect URL for admin deep-link (e.g. /?admin=1&order=<id>) without touching customer quote params
+    const initialParams = new URLSearchParams(window.location.search);
+    const hasQuoteParam = Boolean(initialParams.get('token') || initialParams.get('quote'));
+    const wantsAdminDeepLink = !hasQuoteParam && initialParams.get('admin') === '1';
+    const deepLinkOrderId = initialParams.get('order')?.trim() || undefined;
+
+    if (wantsAdminDeepLink) {
+      pendingOpenAdminRef.current = true;
+      pendingAdminOrderIdRef.current = deepLinkOrderId;
+      initialParams.delete('admin');
+      initialParams.delete('order');
+      const nextSearch = initialParams.toString();
+      const cleanedUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanedUrl);
+    }
+
     void hydratePublicBootstrap();
     void api
       .checkAdminSession()
       .then((res) => {
         const authenticated = Boolean(res.authenticated);
         setIsAdmin(authenticated);
+        isAdminRef.current = authenticated;
         if (authenticated) {
           void hydrateAdminMenu();
+          if (pendingOpenAdminRef.current) {
+            setAdminTargetOrderId(pendingAdminOrderIdRef.current);
+            setShowFullDashboard(true);
+            pendingOpenAdminRef.current = false;
+            pendingAdminOrderIdRef.current = undefined;
+          }
+        } else if (pendingOpenAdminRef.current) {
+          setLoginError(null);
+          setIsLoginOpen(true);
         }
       })
-      .catch(() => setIsAdmin(false));
+      .catch(() => {
+        setIsAdmin(false);
+        isAdminRef.current = false;
+        if (pendingOpenAdminRef.current) {
+          setLoginError(null);
+          setIsLoginOpen(true);
+        }
+      });
   }, [hydratePublicBootstrap, hydrateAdminMenu]);
+
+  // Listen for push notification clicks sent from the Service Worker
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; orderId?: string | null } | null;
+      if (!data || data.type !== 'AYALA_OPEN_ORDER') return;
+
+      const orderId =
+        typeof data.orderId === 'string' && data.orderId.trim() ? data.orderId.trim() : undefined;
+
+      if (isAdminRef.current) {
+        setAdminTargetOrderId(orderId);
+        setShowFullDashboard(true);
+        pendingOpenAdminRef.current = false;
+        pendingAdminOrderIdRef.current = undefined;
+      } else {
+        pendingOpenAdminRef.current = true;
+        pendingAdminOrderIdRef.current = orderId;
+        setLoginError(null);
+        setIsLoginOpen(true);
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.dir = isHe ? 'rtl' : 'ltr';
@@ -187,9 +259,16 @@ export default function App() {
     try {
       await api.loginAdmin(adminPassword);
       setIsAdmin(true);
+      isAdminRef.current = true;
       await hydrateAdminMenu();
       setIsLoginOpen(false);
       setAdminPassword('');
+      if (pendingOpenAdminRef.current) {
+        setAdminTargetOrderId(pendingAdminOrderIdRef.current);
+        setShowFullDashboard(true);
+        pendingOpenAdminRef.current = false;
+        pendingAdminOrderIdRef.current = undefined;
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setLoginError(err.message);

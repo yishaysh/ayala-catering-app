@@ -30,6 +30,7 @@ import {
   type ApiResponseLike,
 } from '../http.js';
 import { dispatchQuoteNotification } from '../notify.js';
+import { sendOwnerPush, type PushSendFn } from '../push.js';
 import { checkRateLimit } from '../rateLimit.js';
 import { loadHydratedSettings } from './settingsHelpers.js';
 
@@ -37,6 +38,7 @@ export interface HandlerDeps {
   queryFn: SqlQueryFn;
   env: ServerEnv;
   fetchImpl?: typeof fetch;
+  pushSendFn?: PushSendFn;
   now?: () => Date;
 }
 
@@ -570,12 +572,37 @@ async function handleCreateQuote(
       await deps.queryFn('SELECT increment_coupon_usage($1)', [totals.appliedCouponCode]);
     }
 
-    const notifyRes = await dispatchQuoteNotification({
-      order: savedOrder,
-      env: deps.env,
-      practicalInfo: settings.practical_info,
-      fetchImpl: deps.fetchImpl,
-    });
+    const [notifyOutcome] = await Promise.allSettled([
+      dispatchQuoteNotification({
+        order: savedOrder,
+        env: deps.env,
+        practicalInfo: settings.practical_info,
+        fetchImpl: deps.fetchImpl,
+      }),
+      sendOwnerPush({
+        queryFn: deps.queryFn,
+        env: deps.env,
+        payload: {
+          title: 'הזמנה חדשה',
+          body: `#${referenceCode} · ${normalized.eventDate} · ${storedCartItems.length} פריטים`,
+          orderId: String(savedOrder.id || ''),
+          url: `/?admin=1&order=${encodeURIComponent(String(savedOrder.id || ''))}`,
+          tag: `order-${savedOrder.id || referenceCode}`,
+        },
+        sendFn: deps.pushSendFn,
+      }),
+    ]);
+
+    const notifyRes =
+      notifyOutcome.status === 'fulfilled'
+        ? notifyOutcome.value
+        : {
+            status: 'failed' as const,
+            error:
+              notifyOutcome.reason instanceof Error
+                ? notifyOutcome.reason.message
+                : 'Notification dispatch failed',
+          };
 
     await deps.queryFn(
       `UPDATE orders

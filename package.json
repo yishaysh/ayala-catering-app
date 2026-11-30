@@ -19,6 +19,7 @@
     "lucide-react": "^0.344.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
+    "web-push": "^4.0.0",
     "zustand": "^4.5.2"
   },
   "devDependencies": {
@@ -27,6 +28,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^18.2.61",
     "@types/react-dom": "^18.2.19",
+    "@types/web-push": "^3.6.4",
     "@typescript-eslint/eslint-plugin": "^7.18.0",
     "@typescript-eslint/parser": "^7.18.0",
     "@vercel/node": "^31.0.0",

@@ -54,6 +54,21 @@ interface StoredOrderRow extends Record<string, unknown> {
   updated_at: string;
 }
 
+interface StoredPushSubscriptionRow extends Record<string, unknown> {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string | null;
+  device_label: string | null;
+  active: boolean;
+  failure_count: number;
+  last_error: string | null;
+  last_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 function createTestEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
   return {
     databaseUrl: 'postgres://unused-in-mock-tests',
@@ -71,6 +86,9 @@ function createTestEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
     resendFromEmail: '',
     notificationWebhookUrl: '',
     notificationWebhookSecret: '',
+    vapidPublicKey: '',
+    vapidPrivateKey: '',
+    vapidSubject: '',
     siteUrl: 'https://ayala-catering-app.vercel.app/',
     isProduction: false,
     ...overrides,
@@ -142,7 +160,22 @@ function createMockDb() {
 
   const orders: StoredOrderRow[] = [];
   const reviews: Array<Record<string, unknown>> = [];
+  const pushSubscriptions: StoredPushSubscriptionRow[] = [];
   let seq = 1;
+  let pushSeq = 1;
+
+  const projectSafePushRow = (row: StoredPushSubscriptionRow) => ({
+    id: row.id,
+    endpoint: row.endpoint,
+    device_label: row.device_label,
+    user_agent: row.user_agent,
+    active: row.active,
+    failure_count: row.failure_count,
+    last_error: row.last_error,
+    last_sent_at: row.last_sent_at,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  });
 
   const queryFn: SqlQueryFn = async <T = Record<string, unknown>>(
     sql: string,
@@ -289,10 +322,109 @@ function createMockDb() {
       return [] as T[];
     }
 
+    if (normalized.startsWith('SELECT id, endpoint, device_label, user_agent, active, failure_count, last_error, last_sent_at, created_at, updated_at FROM app_push_subscriptions')) {
+      const sorted = [...pushSubscriptions].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      return sorted.map(projectSafePushRow) as unknown as T[];
+    }
+
+    if (normalized.startsWith('SELECT id, endpoint, p256dh, auth FROM app_push_subscriptions WHERE active = TRUE AND endpoint = $1')) {
+      const endpoint = String(params[0]);
+      return pushSubscriptions
+        .filter((s) => s.active && s.endpoint === endpoint)
+        .map(({ id, endpoint: ep, p256dh, auth }) => ({ id, endpoint: ep, p256dh, auth })) as unknown as T[];
+    }
+
+    if (normalized.startsWith('SELECT id, endpoint, p256dh, auth FROM app_push_subscriptions WHERE active = TRUE')) {
+      return pushSubscriptions
+        .filter((s) => s.active)
+        .map(({ id, endpoint: ep, p256dh, auth }) => ({ id, endpoint: ep, p256dh, auth })) as unknown as T[];
+    }
+
+    if (normalized.startsWith('INSERT INTO app_push_subscriptions (')) {
+      const endpoint = String(params[0]);
+      const p256dh = String(params[1]);
+      const auth = String(params[2]);
+      const userAgent = params[3] != null ? String(params[3]) : null;
+      const deviceLabel = params[4] != null ? String(params[4]) : null;
+      const nowIso = new Date().toISOString();
+
+      const existing = pushSubscriptions.find((s) => s.endpoint === endpoint);
+      if (existing) {
+        existing.p256dh = p256dh;
+        existing.auth = auth;
+        existing.user_agent = userAgent;
+        existing.device_label = deviceLabel ?? existing.device_label;
+        existing.active = true;
+        existing.failure_count = 0;
+        existing.last_error = null;
+        existing.updated_at = nowIso;
+        return [projectSafePushRow(existing)] as unknown as T[];
+      }
+
+      const row: StoredPushSubscriptionRow = {
+        id: `push_${pushSeq++}`,
+        endpoint,
+        p256dh,
+        auth,
+        user_agent: userAgent,
+        device_label: deviceLabel,
+        active: true,
+        failure_count: 0,
+        last_error: null,
+        last_sent_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      pushSubscriptions.unshift(row);
+      return [projectSafePushRow(row)] as unknown as T[];
+    }
+
+    if (normalized.startsWith('UPDATE app_push_subscriptions SET last_sent_at = NOW(), failure_count = 0, last_error = NULL, updated_at = NOW() WHERE id = $1')) {
+      const target = pushSubscriptions.find((s) => s.id === String(params[0]));
+      if (target) {
+        const nowIso = new Date().toISOString();
+        target.last_sent_at = nowIso;
+        target.failure_count = 0;
+        target.last_error = null;
+        target.updated_at = nowIso;
+      }
+      return [] as T[];
+    }
+
+    if (normalized.startsWith('UPDATE app_push_subscriptions SET failure_count = failure_count + 1, last_error = $1, updated_at = NOW() WHERE id = $2')) {
+      const target = pushSubscriptions.find((s) => s.id === String(params[1]));
+      if (target) {
+        target.failure_count += 1;
+        target.last_error = params[0] != null ? String(params[0]) : null;
+        target.updated_at = new Date().toISOString();
+      }
+      return [] as T[];
+    }
+
+    if (normalized.startsWith('DELETE FROM app_push_subscriptions WHERE id = $1')) {
+      const id = String(params[0]);
+      const idx = pushSubscriptions.findIndex((s) => s.id === id);
+      if (idx >= 0) {
+        const [removed] = pushSubscriptions.splice(idx, 1);
+        return [{ id: removed.id }] as unknown as T[];
+      }
+      return [] as T[];
+    }
+
+    if (normalized.startsWith('DELETE FROM app_push_subscriptions WHERE endpoint = $1')) {
+      const endpoint = String(params[0]);
+      const idx = pushSubscriptions.findIndex((s) => s.endpoint === endpoint);
+      if (idx >= 0) {
+        const [removed] = pushSubscriptions.splice(idx, 1);
+        return [{ id: removed.id }] as unknown as T[];
+      }
+      return [] as T[];
+    }
+
     return [] as T[];
   };
 
-  return { queryFn, orders, reviews, menuItems, settings };
+  return { queryFn, orders, reviews, menuItems, settings, pushSubscriptions };
 }
 
 function createMockReq(options: {
@@ -409,6 +541,7 @@ describe('P0 Admin authentication and endpoint authorization', () => {
     expect(cookieHeader).toContain('ayala_admin_session=');
     expect(cookieHeader).toContain('HttpOnly');
     expect(cookieHeader).toContain('SameSite=Lax');
+    expect(cookieHeader).toContain('Max-Age=2592000');
 
     const ordersRes = createMockRes();
     await handleAdminOrders(
@@ -916,5 +1049,521 @@ describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
       { id: 'dish-1', price: 120 },
       { id: 'dish-unavailable', price: 180.5 },
     ]);
+  });
+});
+
+describe('Web Push notifications, subscriptions, and order push integration', () => {
+  const fixedNow = new Date('2026-11-13T10:00:00.000Z');
+  // Obviously fake base64url test fixtures (never real VAPID keys)
+  const fakeVapidEnv = {
+    vapidPublicKey: 'TEST_FAKE_VAPID_PUBLIC_KEY_BASE64URL_0123456789abcdef',
+    vapidPrivateKey: 'TEST_FAKE_VAPID_PRIVATE_KEY_SECRET_0123456789abcdef',
+    vapidSubject: 'mailto:test-owner@example.com',
+  };
+  const sampleEndpoint = 'https://fcm.googleapis.com/fcm/send/test-device-token-001';
+  const sampleP256dh = 'TEST_FAKE_P256DH_KEY_0123456789abcdefABCDEF_-';
+  const sampleAuth = 'TEST_FAKE_AUTH_KEY_0123456789';
+
+  async function loginAdmin(deps: HandlerDeps, ip = '198.51.100.50'): Promise<string> {
+    const login = createMockRes();
+    await handleAdminAuth(
+      createMockReq({ method: 'POST', body: { password: 'StrongTestPassword!123' }, ip }),
+      login.res,
+      deps
+    );
+    expect(login.res.statusCode).toBe(200);
+    return login.getCookiesToSend();
+  }
+
+  it('enforces auth, CSRF origin checks, secret redaction on GET, and strict subscription validation', async () => {
+    const db = createMockDb();
+    const deps: HandlerDeps = { queryFn: db.queryFn, env: createTestEnv(fakeVapidEnv) };
+
+    // Unauthenticated GET, POST, DELETE must return 401
+    for (const method of ['GET', 'POST', 'DELETE'] as const) {
+      const unauth = createMockRes();
+      await handleAdminSettings(
+        createMockReq({ method, url: '/api/admin/settings?resource=push', body: {} }),
+        unauth.res,
+        deps
+      );
+      expect(unauth.res.statusCode).toBe(401);
+      expect(unauth.getJson().code).toBe('UNAUTHORIZED');
+    }
+
+    const cookie = await loginAdmin(deps, '198.51.100.51');
+
+    // Authenticated POST with mismatched Origin must return 403
+    const badOrigin = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: {
+          cookie,
+          host: 'ayala-catering-app.vercel.app',
+          origin: 'https://evil.example',
+        },
+        body: {
+          subscription: {
+            endpoint: sampleEndpoint,
+            keys: { p256dh: sampleP256dh, auth: sampleAuth },
+          },
+        },
+      }),
+      badOrigin.res,
+      deps
+    );
+    expect(badOrigin.res.statusCode).toBe(403);
+    expect(badOrigin.getJson().code).toBe('FORBIDDEN_ORIGIN');
+
+    // Reject non-HTTPS endpoint and invalid keys with 400
+    const nonHttps = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: {
+            endpoint: 'http://fcm.googleapis.com/fcm/send/insecure',
+            keys: { p256dh: sampleP256dh, auth: sampleAuth },
+          },
+        },
+      }),
+      nonHttps.res,
+      deps
+    );
+    expect(nonHttps.res.statusCode).toBe(400);
+    expect(nonHttps.getJson().code).toBe('INVALID_SUBSCRIPTION');
+
+    const badKeys = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: {
+            endpoint: sampleEndpoint,
+            keys: { p256dh: 'short', auth: 'invalid!@#$' },
+          },
+        },
+      }),
+      badKeys.res,
+      deps
+    );
+    expect(badKeys.res.statusCode).toBe(400);
+    expect(badKeys.getJson().code).toBe('INVALID_SUBSCRIPTION');
+
+    // Valid subscription is saved and GET exposes public key + safe device metadata only
+    const subRes = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie, 'user-agent': 'TestBrowser/1.0' },
+        body: {
+          device_label: 'Owner Phone',
+          subscription: {
+            endpoint: sampleEndpoint,
+            keys: { p256dh: sampleP256dh, auth: sampleAuth },
+          },
+        },
+      }),
+      subRes.res,
+      deps
+    );
+    expect(subRes.res.statusCode).toBe(200);
+
+    const getRes = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'GET',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+      }),
+      getRes.res,
+      deps
+    );
+    expect(getRes.res.statusCode).toBe(200);
+    const getBody = getRes.getJson<{
+      ok: boolean;
+      configured: boolean;
+      vapidPublicKey: string;
+      vapidPrivateKey?: unknown;
+      devices: Array<Record<string, unknown>>;
+    }>();
+    expect(getBody.configured).toBe(true);
+    expect(getBody.vapidPublicKey).toBe(fakeVapidEnv.vapidPublicKey);
+    expect(getBody.vapidPrivateKey).toBeUndefined();
+    expect(getBody.devices).toHaveLength(1);
+    expect(getBody.devices[0].p256dh).toBeUndefined();
+    expect(getBody.devices[0].auth).toBeUndefined();
+    expect(JSON.stringify(getBody)).not.toContain(fakeVapidEnv.vapidPrivateKey);
+    expect(JSON.stringify(getBody)).not.toContain(sampleP256dh);
+    expect(JSON.stringify(getBody)).not.toContain(sampleAuth);
+  });
+
+  it('upserts duplicate subscription endpoints idempotently and deletes by id or endpoint', async () => {
+    const db = createMockDb();
+    const deps: HandlerDeps = { queryFn: db.queryFn, env: createTestEnv(fakeVapidEnv) };
+    const cookie = await loginAdmin(deps, '198.51.100.52');
+
+    // Subscribe twice with the same endpoint and rotated keys
+    const first = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          device_label: 'Kitchen iPad',
+          subscription: {
+            endpoint: sampleEndpoint,
+            keys: { p256dh: sampleP256dh, auth: sampleAuth },
+          },
+        },
+      }),
+      first.res,
+      deps
+    );
+    expect(first.res.statusCode).toBe(200);
+
+    const rotatedP256dh = 'TEST_FAKE_P256DH_ROTATED_9876543210fedcba';
+    const second = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          device_label: 'Kitchen iPad Updated',
+          subscription: {
+            endpoint: sampleEndpoint,
+            keys: { p256dh: rotatedP256dh, auth: sampleAuth },
+          },
+        },
+      }),
+      second.res,
+      deps
+    );
+    expect(second.res.statusCode).toBe(200);
+
+    const list1 = createMockRes();
+    await handleAdminSettings(
+      createMockReq({ method: 'GET', url: '/api/admin/settings?resource=push', headers: { cookie } }),
+      list1.res,
+      deps
+    );
+    const devices1 = list1.getJson<{ devices: Array<{ id: string; device_label: string }> }>().devices;
+    expect(devices1).toHaveLength(1);
+    expect(devices1[0].device_label).toBe('Kitchen iPad Updated');
+    expect(db.pushSubscriptions[0].p256dh).toBe(rotatedP256dh);
+
+    // Delete by id
+    const delById = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'DELETE',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: { id: devices1[0].id },
+      }),
+      delById.res,
+      deps
+    );
+    expect(delById.res.statusCode).toBe(200);
+    expect(delById.getJson().deleted).toBe(1);
+    expect(db.pushSubscriptions).toHaveLength(0);
+
+    // Re-subscribe and delete by endpoint
+    const resub = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: {
+            endpoint: sampleEndpoint,
+            keys: { p256dh: sampleP256dh, auth: sampleAuth },
+          },
+        },
+      }),
+      resub.res,
+      deps
+    );
+    expect(resub.res.statusCode).toBe(200);
+    expect(db.pushSubscriptions).toHaveLength(1);
+
+    const delByEndpoint = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'DELETE',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: { endpoint: sampleEndpoint },
+      }),
+      delByEndpoint.res,
+      deps
+    );
+    expect(delByEndpoint.res.statusCode).toBe(200);
+    expect(delByEndpoint.getJson().deleted).toBe(1);
+    expect(db.pushSubscriptions).toHaveLength(0);
+  });
+
+  it('cleans up expired 410/404 subscriptions and records failure_count + sanitized last_error on transient 500 errors', async () => {
+    const db = createMockDb();
+    const endpoint410 = 'https://fcm.googleapis.com/fcm/send/expired-410';
+    const endpoint404 = 'https://fcm.googleapis.com/fcm/send/expired-404';
+    const endpoint500 = 'https://fcm.googleapis.com/fcm/send/transient-500';
+
+    const pushSendFn = vi.fn(async (sub: { endpoint: string }) => {
+      if (sub.endpoint === endpoint410) {
+        const err = Object.assign(new Error('Subscription gone'), { statusCode: 410 });
+        throw err;
+      }
+      if (sub.endpoint === endpoint404) {
+        const err = Object.assign(new Error('Subscription not found'), { statusCode: 404 });
+        throw err;
+      }
+      const err = Object.assign(
+        new Error(`Upstream error leaking ${fakeVapidEnv.vapidPrivateKey} and ${sampleAuth}`),
+        { statusCode: 500 }
+      );
+      throw err;
+    });
+
+    const deps: HandlerDeps = {
+      queryFn: db.queryFn,
+      env: createTestEnv(fakeVapidEnv),
+      pushSendFn,
+    };
+    const cookie = await loginAdmin(deps, '198.51.100.53');
+
+    // Subscribe 410 device and send targeted test push -> deleted & removed: 1
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: { endpoint: endpoint410, keys: { p256dh: sampleP256dh, auth: sampleAuth } },
+        },
+      }),
+      createMockRes().res,
+      deps
+    );
+    const test410 = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: { action: 'test', endpoint: endpoint410 },
+      }),
+      test410.res,
+      deps
+    );
+    expect(test410.res.statusCode).toBe(200);
+    expect(test410.getJson()).toMatchObject({ ok: true, attempted: 1, sent: 0, failed: 0, removed: 1 });
+    expect(db.pushSubscriptions.find((s) => s.endpoint === endpoint410)).toBeUndefined();
+
+    // Subscribe 404 device and send targeted test push -> deleted & removed: 1
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: { endpoint: endpoint404, keys: { p256dh: sampleP256dh, auth: sampleAuth } },
+        },
+      }),
+      createMockRes().res,
+      deps
+    );
+    const test404 = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: { action: 'test', endpoint: endpoint404 },
+      }),
+      test404.res,
+      deps
+    );
+    expect(test404.res.statusCode).toBe(200);
+    expect(test404.getJson()).toMatchObject({ ok: true, attempted: 1, sent: 0, failed: 0, removed: 1 });
+    expect(db.pushSubscriptions.find((s) => s.endpoint === endpoint404)).toBeUndefined();
+
+    // Subscribe 500 device and send targeted test push -> kept, failure_count incremented, secrets redacted in last_error
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: { endpoint: endpoint500, keys: { p256dh: sampleP256dh, auth: sampleAuth } },
+        },
+      }),
+      createMockRes().res,
+      deps
+    );
+    const test500 = createMockRes();
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: { action: 'test', endpoint: endpoint500 },
+      }),
+      test500.res,
+      deps
+    );
+    expect(test500.res.statusCode).toBe(200);
+    expect(test500.getJson()).toMatchObject({ ok: true, attempted: 1, sent: 0, failed: 1, removed: 0 });
+    const kept = db.pushSubscriptions.find((s) => s.endpoint === endpoint500);
+    expect(kept).toBeDefined();
+    expect(kept?.failure_count).toBe(1);
+    expect(kept?.last_error).toContain('HTTP 500');
+    expect(kept?.last_error).toContain('[REDACTED]');
+    expect(kept?.last_error).not.toContain(fakeVapidEnv.vapidPrivateKey);
+    expect(kept?.last_error).not.toContain(sampleAuth);
+  });
+
+  it('sends minimal PII-free push on new quote, stays non-blocking on push errors/missing VAPID, and skips push on deduplicated retries', async () => {
+    const db = createMockDb();
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const pushSendFn = vi.fn(async (_sub, payloadStr: string) => {
+      sentPayloads.push(JSON.parse(payloadStr) as Record<string, unknown>);
+      return { statusCode: 201 };
+    });
+
+    const deps: HandlerDeps = {
+      queryFn: db.queryFn,
+      env: createTestEnv(fakeVapidEnv),
+      now: () => fixedNow,
+      pushSendFn,
+    };
+
+    const cookie = await loginAdmin(deps, '198.51.100.54');
+    await handleAdminSettings(
+      createMockReq({
+        method: 'POST',
+        url: '/api/admin/settings?resource=push',
+        headers: { cookie },
+        body: {
+          subscription: { endpoint: sampleEndpoint, keys: { p256dh: sampleP256dh, auth: sampleAuth } },
+        },
+      }),
+      createMockRes().res,
+      deps
+    );
+
+    const quoteBody = {
+      customerName: 'שרה כהן',
+      customerPhone: '054-747-4764',
+      eventDate: '2026-11-22',
+      eventTime: '19:00',
+      eventType: 'premium',
+      deliveryMethod: 'delivery',
+      deliveryAddress: 'קדומים, רחוב הזית 5',
+      resolvedLocation: 'קדומים',
+      distanceKm: 10,
+      adultCount: 30,
+      childCount: 0,
+      wantsSetup: false,
+      items: [{ menuItemId: 'dish-1', quantity: 2 }],
+    };
+
+    // 1. Fresh quote creation dispatches minimal lock-screen push without PII
+    const created = createMockRes();
+    await handlePublicQuoteEndpoint(
+      createMockReq({ method: 'POST', body: quoteBody, ip: '192.0.2.50' }),
+      created.res,
+      deps
+    );
+    expect(created.res.statusCode).toBe(201);
+    const createdJson = created.getJson<{
+      ok: boolean;
+      reference_code: string;
+      notification_status: string;
+    }>();
+    expect(createdJson.ok).toBe(true);
+    expect(createdJson.notification_status).toBe('unconfigured');
+    expect(pushSendFn).toHaveBeenCalledTimes(1);
+    expect(sentPayloads).toHaveLength(1);
+    const pushPayload = sentPayloads[0];
+    expect(pushPayload.title).toBe('הזמנה חדשה');
+    expect(String(pushPayload.body)).toContain(createdJson.reference_code);
+    expect(String(pushPayload.body)).toContain('2026-11-22');
+    expect(String(pushPayload.body)).toContain('1');
+    expect(pushPayload.orderId).toBe(db.orders[0].id);
+    const serializedPush = JSON.stringify(pushPayload);
+    expect(serializedPush).not.toContain('שרה כהן');
+    expect(serializedPush).not.toContain('054-747-4764');
+    expect(serializedPush).not.toContain('0547474764');
+    expect(serializedPush).not.toContain('רחוב הזית');
+
+    // 2. Deduplicated repeat quote returns 200 and sends NO push
+    pushSendFn.mockClear();
+    const dedup = createMockRes();
+    await handlePublicQuoteEndpoint(
+      createMockReq({ method: 'POST', body: quoteBody, ip: '192.0.2.50' }),
+      dedup.res,
+      deps
+    );
+    expect(dedup.res.statusCode).toBe(200);
+    expect(dedup.getJson().deduplicated).toBe(true);
+    expect(pushSendFn).not.toHaveBeenCalled();
+
+    // 3. Failing pushSendFn still returns 201 and preserves notification_status
+    const failingPush = vi.fn(async () => {
+      throw new Error('ECONNRESET');
+    });
+    const failedPushRes = createMockRes();
+    await handlePublicQuoteEndpoint(
+      createMockReq({
+        method: 'POST',
+        body: { ...quoteBody, eventDate: '2026-11-25' },
+        ip: '192.0.2.51',
+      }),
+      failedPushRes.res,
+      { ...deps, pushSendFn: failingPush }
+    );
+    expect(failedPushRes.res.statusCode).toBe(201);
+    expect(failedPushRes.getJson()).toMatchObject({
+      ok: true,
+      deduplicated: false,
+      notification_status: 'unconfigured',
+    });
+    expect(failingPush).toHaveBeenCalledTimes(1);
+
+    // 4. Missing VAPID keys still returns 201 and does not call pushSendFn
+    const unconfiguredPush = vi.fn();
+    const noVapidRes = createMockRes();
+    await handlePublicQuoteEndpoint(
+      createMockReq({
+        method: 'POST',
+        body: { ...quoteBody, eventDate: '2026-11-26' },
+        ip: '192.0.2.52',
+      }),
+      noVapidRes.res,
+      {
+        queryFn: db.queryFn,
+        env: createTestEnv(),
+        now: () => fixedNow,
+        pushSendFn: unconfiguredPush,
+      }
+    );
+    expect(noVapidRes.res.statusCode).toBe(201);
+    expect(noVapidRes.getJson()).toMatchObject({
+      ok: true,
+      deduplicated: false,
+      notification_status: 'unconfigured',
+    });
+    expect(unconfiguredPush).not.toHaveBeenCalled();
   });
 });

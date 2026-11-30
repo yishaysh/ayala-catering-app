@@ -81,6 +81,19 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   return json as T;
 }
 
+export interface PushDeviceInfo {
+  id: string;
+  endpoint: string;
+  device_label: string | null;
+  user_agent: string | null;
+  active: boolean;
+  failure_count: number;
+  last_error: string | null;
+  last_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface BootstrapResponse {
   menuItems: MenuItem[];
   reviews: Review[];
@@ -307,6 +320,56 @@ export const api = {
     }>('/api/admin/settings', {
       method: 'PUT',
       body: JSON.stringify({ key, value }),
+    }),
+
+  // Admin Web Push subscriptions & testing
+  fetchAdminPushStatus: () =>
+    apiRequest<{
+      ok: boolean;
+      configured: boolean;
+      vapidPublicKey: string | null;
+      devices: PushDeviceInfo[];
+    }>('/api/admin/settings?resource=push'),
+
+  subscribeAdminPush: (payload: {
+    subscription: {
+      endpoint: string;
+      keys: {
+        p256dh: string;
+        auth: string;
+      };
+    };
+    device_label?: string;
+  }) =>
+    apiRequest<{ ok: boolean; device: PushDeviceInfo }>('/api/admin/settings?resource=push', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'subscribe',
+        subscription: payload.subscription,
+        ...(payload.device_label ? { device_label: payload.device_label } : {}),
+      }),
+    }),
+
+  unsubscribeAdminPush: (payload: { id?: string; endpoint?: string }) =>
+    apiRequest<{ ok: boolean; deleted: number }>('/api/admin/settings?resource=push', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    }),
+
+  sendAdminTestPush: (endpoint?: string) =>
+    apiRequest<{
+      ok: boolean;
+      configured: boolean;
+      attempted: number;
+      sent: number;
+      failed: number;
+      removed: number;
+    }>('/api/admin/settings?resource=push', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'test',
+        ...(endpoint ? { endpoint } : {}),
+      }),
     }),
 
   uploadMediaSigned: async (

@@ -19,6 +19,9 @@ export interface ServerEnv {
   resendFromEmail: string;
   notificationWebhookUrl: string;
   notificationWebhookSecret: string;
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  vapidSubject?: string;
   siteUrl: string;
   isProduction: boolean;
 }
@@ -63,6 +66,9 @@ export function getServerEnv(source: Record<string, string | undefined> = proces
     resendFromEmail: (source.RESEND_FROM_EMAIL || '').trim(),
     notificationWebhookUrl: (source.NOTIFICATION_WEBHOOK_URL || '').trim(),
     notificationWebhookSecret: (source.NOTIFICATION_WEBHOOK_SECRET || '').trim(),
+    vapidPublicKey: (source.VAPID_PUBLIC_KEY || '').trim(),
+    vapidPrivateKey: (source.VAPID_PRIVATE_KEY || '').trim(),
+    vapidSubject: (source.VAPID_SUBJECT || '').trim(),
     siteUrl,
     isProduction,
   };

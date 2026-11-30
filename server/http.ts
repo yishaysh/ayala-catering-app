@@ -5,6 +5,7 @@ import { verifySessionToken, type SessionPayload } from './crypto.js';
 import type { ServerEnv } from './env.js';
 
 export const ADMIN_COOKIE_NAME = 'ayala_admin_session';
+export const ADMIN_SESSION_TTL_SECONDS = 30 * 24 * 3600;
 
 export interface ApiRequestLike {
   method?: string;
@@ -79,7 +80,7 @@ export function setAdminSessionCookie(
   res: ApiResponseLike,
   token: string,
   env: Pick<ServerEnv, 'isProduction'>,
-  maxAgeSeconds: number = 8 * 3600
+  maxAgeSeconds: number = ADMIN_SESSION_TTL_SECONDS
 ): void {
   const secureAttr = isHttpsRequest(req, env) ? '; Secure' : '';
   appendSetCookie(

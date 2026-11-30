@@ -3,9 +3,11 @@
 import { sha1Hex, generateOpaqueToken, sha256Hex, signSessionToken, verifyAdminCredential } from '../crypto.js';
 import { sanitizeDbError } from '../db.js';
 import {
+  ADMIN_SESSION_TTL_SECONDS,
   authenticateAdminRequest,
   clearAdminSessionCookie,
   getClientIp,
+  getHeader,
   getQueryParams,
   readJsonBody,
   requireMethod,
@@ -16,6 +18,7 @@ import {
   type ApiResponseLike,
 } from '../http.js';
 import { dispatchQuoteNotification } from '../notify.js';
+import { isPushConfigured, sendOwnerPush } from '../push.js';
 import { checkRateLimit } from '../rateLimit.js';
 import { validateKosherMetadataInput } from '../../shared/validation.js';
 import type { Order } from '../../shared/types.js';
@@ -117,8 +120,8 @@ export async function handleAdminAuth(
     });
   }
 
-  const token = signSessionToken(deps.env.sessionSecret, 8 * 3600);
-  setAdminSessionCookie(req, res, token, deps.env, 8 * 3600);
+  const token = signSessionToken(deps.env.sessionSecret, ADMIN_SESSION_TTL_SECONDS);
+  setAdminSessionCookie(req, res, token, deps.env, ADMIN_SESSION_TTL_SECONDS);
   sendJson(res, 200, { ok: true, authenticated: true });
 }
 
@@ -482,11 +485,223 @@ export async function handleAdminCatalog(
   }
 }
 
+const PUSH_KEY_PATTERN = /^[A-Za-z0-9_-]{10,200}$/;
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    lower === 'localhost' ||
+    lower === '0.0.0.0' ||
+    lower === '::1' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local')
+  ) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+function isValidPushEndpoint(endpoint: string): boolean {
+  if (!endpoint || endpoint.length > 2048) return false;
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname || isPrivateOrLocalHost(parsed.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function handleAdminPush(
+  req: ApiRequestLike,
+  res: ApiResponseLike,
+  deps: HandlerDeps
+): Promise<void> {
+  if (!requireAdminOrReject(req, res, deps)) return;
+  const method = requireMethod(req, res, ['GET', 'POST', 'DELETE']);
+  if (!method) return;
+
+  try {
+    if (method === 'GET') {
+      const configured = isPushConfigured(deps.env);
+      const devices = await deps.queryFn<Record<string, unknown>>(
+        `SELECT id, endpoint, device_label, user_agent, active, failure_count,
+                last_error, last_sent_at, created_at, updated_at
+         FROM app_push_subscriptions
+         ORDER BY updated_at DESC`
+      );
+      return sendJson(res, 200, {
+        ok: true,
+        configured,
+        vapidPublicKey: configured ? deps.env.vapidPublicKey || null : null,
+        devices,
+      });
+    }
+
+    const ip = getClientIp(req);
+    const rl = await checkRateLimit({
+      key: `admin_push:${ip}`,
+      limit: 30,
+      windowSeconds: 600,
+      queryFn: deps.queryFn,
+    });
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      return sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        errorHe: 'יותר מדי בקשות לניהול התראות. נסי שוב בעוד מספר דקות.',
+        errorEn: 'Too many push management requests. Please try again later.',
+      });
+    }
+
+    if (method === 'POST') {
+      let body: Record<string, unknown>;
+      try {
+        body = await readJsonBody<Record<string, unknown>>(req, 16 * 1024);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+          return sendJson(res, 413, { ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload too large' });
+        }
+        return sendJson(res, 400, { ok: false, code: 'INVALID_JSON', error: 'Invalid JSON' });
+      }
+
+      if (body.action === 'test') {
+        if (!isPushConfigured(deps.env)) {
+          return sendJson(res, 503, {
+            ok: false,
+            code: 'PUSH_NOT_CONFIGURED',
+            errorHe: 'מפתחות VAPID אינם מוגדרים בשרת.',
+            errorEn: 'VAPID keys are not configured on the server.',
+          });
+        }
+        const targetEndpoint =
+          typeof body.endpoint === 'string' && body.endpoint.trim()
+            ? body.endpoint.trim()
+            : undefined;
+        const result = await sendOwnerPush({
+          queryFn: deps.queryFn,
+          env: deps.env,
+          payload: {
+            title: 'הזמנה חדשה (בדיקה)',
+            body: 'התראות Push פעילות במכשיר זה',
+            url: '/?admin=1',
+            tag: 'ayala-test-push',
+          },
+          targetEndpoint,
+          sendFn: deps.pushSendFn,
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      const sub =
+        body.subscription && typeof body.subscription === 'object'
+          ? (body.subscription as Record<string, unknown>)
+          : null;
+      const keys =
+        sub?.keys && typeof sub.keys === 'object'
+          ? (sub.keys as Record<string, unknown>)
+          : null;
+
+      const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
+      const p256dh = typeof keys?.p256dh === 'string' ? keys.p256dh.trim() : '';
+      const auth = typeof keys?.auth === 'string' ? keys.auth.trim() : '';
+
+      if (!isValidPushEndpoint(endpoint) || !PUSH_KEY_PATTERN.test(p256dh) || !PUSH_KEY_PATTERN.test(auth)) {
+        return sendJson(res, 400, {
+          ok: false,
+          code: 'INVALID_SUBSCRIPTION',
+          errorHe: 'נתוני המנוי להתראות אינם תקינים.',
+          errorEn: 'Invalid push subscription payload.',
+        });
+      }
+
+      const userAgentRaw = getHeader(req, 'user-agent').trim().slice(0, 300);
+      const userAgent = userAgentRaw || null;
+      const deviceLabelRaw =
+        typeof body.device_label === 'string' ? body.device_label.trim().slice(0, 120) : '';
+      const deviceLabel = deviceLabelRaw || null;
+
+      const rows = await deps.queryFn<Record<string, unknown>>(
+        `INSERT INTO app_push_subscriptions (
+          endpoint, p256dh, auth, user_agent, device_label,
+          active, failure_count, last_error, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5,
+          TRUE, 0, NULL, NOW()
+        )
+        ON CONFLICT (endpoint) DO UPDATE SET
+          p256dh = EXCLUDED.p256dh,
+          auth = EXCLUDED.auth,
+          user_agent = EXCLUDED.user_agent,
+          device_label = COALESCE(EXCLUDED.device_label, app_push_subscriptions.device_label),
+          active = TRUE,
+          failure_count = 0,
+          last_error = NULL,
+          updated_at = NOW()
+        RETURNING id, endpoint, device_label, user_agent, active, failure_count,
+                  last_error, last_sent_at, created_at, updated_at`,
+        [endpoint, p256dh, auth, userAgent, deviceLabel]
+      );
+
+      return sendJson(res, 200, { ok: true, device: rows[0] ?? null });
+    }
+
+    // DELETE: remove push subscription by id or endpoint (from body or query params)
+    const params = getQueryParams(req);
+    let body: Record<string, unknown> = {};
+    try {
+      body = await readJsonBody<Record<string, unknown>>(req, 16 * 1024);
+    } catch {
+      body = {};
+    }
+
+    const id = String(body.id || params.get('id') || '').trim();
+    const endpoint = String(body.endpoint || params.get('endpoint') || '').trim();
+
+    if (!id && !endpoint) {
+      return sendJson(res, 400, {
+        ok: false,
+        code: 'MISSING_IDENTIFIER',
+        error: 'Subscription id or endpoint is required',
+      });
+    }
+
+    const deletedRows = id
+      ? await deps.queryFn<{ id: string }>(
+          'DELETE FROM app_push_subscriptions WHERE id = $1 RETURNING id',
+          [id]
+        )
+      : await deps.queryFn<{ id: string }>(
+          'DELETE FROM app_push_subscriptions WHERE endpoint = $1 RETURNING id',
+          [endpoint]
+        );
+
+    return sendJson(res, 200, { ok: true, deleted: deletedRows.length });
+  } catch (err) {
+    const safe = sanitizeDbError(err);
+    sendJson(res, 500, { ok: false, code: safe.code, error: safe.message });
+  }
+}
+
 export async function handleAdminSettings(
   req: ApiRequestLike,
   res: ApiResponseLike,
   deps: HandlerDeps
 ): Promise<void> {
+  if (getQueryParams(req).get('resource') === 'push') {
+    return handleAdminPush(req, res, deps);
+  }
   if (!requireAdminOrReject(req, res, deps)) return;
   const method = requireMethod(req, res, ['GET', 'PUT']);
   if (!method) return;

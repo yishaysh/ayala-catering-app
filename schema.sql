@@ -1,4 +1,4 @@
--- Canonical Database Schema for Ayala Catering (aligned with Migration 001)
+-- Canonical Database Schema for Ayala Catering (aligned with Migrations 001-002)
 -- Public browser access to PostgreSQL is disabled; all operations run through server-side /api endpoints.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -108,6 +108,25 @@ CREATE TABLE IF NOT EXISTS app_rate_limits (
     window_start TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS app_push_subscriptions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT,
+    device_label VARCHAR(120),
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_sent_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_push_subscriptions_active
+    ON app_push_subscriptions (active)
+    WHERE active = TRUE;
+
 CREATE OR REPLACE FUNCTION increment_coupon_usage(coupon_code TEXT)
 RETURNS VOID AS $$
 BEGIN
@@ -126,3 +145,14 @@ ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_telemetry_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_rate_limits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON orders, coupons, app_settings, reviews, menu_items, app_telemetry_events, app_rate_limits, app_push_subscriptions FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON orders, coupons, app_settings, reviews, menu_items, app_telemetry_events, app_rate_limits, app_push_subscriptions FROM authenticated;
+  END IF;
+END $$;
