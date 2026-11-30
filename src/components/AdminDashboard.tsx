@@ -18,13 +18,17 @@ import { useStore, translations, getLocalizedItem, type Translations } from '../
 import { Pencil, Save, X, LogOut, Plus, Minus, Calculator, Settings, ChevronDown, ChevronUp, ToggleRight, ToggleLeft, Upload, Image as ImageIcon, Loader2, Tag, Trash2, Users, Truck, Palette, Award, ShoppingBag, Calendar, MessageSquare, Check, CheckCheck, FileText, AlertTriangle, Copy, RefreshCw, BarChart3, Clock, Package, Bell, BellOff, Smartphone, Send } from 'lucide-react';
 import { api, type PushDeviceInfo } from '../lib/api';
 import {
+    canPromptPwaInstall,
     getCurrentBrowserSubscription,
     getPushPermissionState,
     inferDefaultDeviceLabel,
     isIosDevice,
+    isPwaInstalled,
     isStandaloneMode,
     isWebPushSupported,
     subscribeCurrentDevice,
+    subscribePwaInstallChange,
+    triggerPwaInstall,
     unsubscribeCurrentDevice,
     type PushPermissionState,
 } from '../lib/push';
@@ -131,6 +135,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, initialT
     const [pushPermission, setPushPermission] = useState<PushPermissionState>(() => getPushPermissionState());
     const [pushDeviceLabel, setPushDeviceLabel] = useState<string>(() => inferDefaultDeviceLabel());
     const [pushNotice, setPushNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+    // PWA install prompt state (shown only in Admin mode when not yet installed)
+    const [canInstallPwa, setCanInstallPwa] = useState<boolean>(() => canPromptPwaInstall());
+    const [isInstalledPwa, setIsInstalledPwa] = useState<boolean>(() => isPwaInstalled());
+    const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(false);
+    const [installingPwa, setInstallingPwa] = useState<boolean>(false);
+
+    useEffect(() => {
+        const syncInstallState = () => {
+            setCanInstallPwa(canPromptPwaInstall());
+            setIsInstalledPwa(isPwaInstalled());
+        };
+        syncInstallState();
+        return subscribePwaInstallChange(syncInstallState);
+    }, []);
+
+    const handleInstallPwa = async () => {
+        setInstallingPwa(true);
+        try {
+            const outcome = await triggerPwaInstall();
+            if (outcome === 'accepted') {
+                setIsInstalledPwa(true);
+                setCanInstallPwa(false);
+            }
+        } finally {
+            setInstallingPwa(false);
+        }
+    };
 
     const loadPushStatus = useCallback(async () => {
         setPushLoading(true);
@@ -1747,6 +1779,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, initialT
                     <span>{t.exit}</span>
                 </button>
             </div>
+
+            {!isInstalledPwa && !installBannerDismissed && (
+                <div className="mb-6 bg-themeCardBg border border-themePrimary/30 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-start">
+                    <div className="flex items-start gap-3">
+                        <div className="p-2.5 rounded-xl bg-themePrimary/15 text-themePrimary shrink-0">
+                            <Smartphone size={20} />
+                        </div>
+                        <div className="space-y-0.5">
+                            <p className="font-bold text-sm text-themeText">
+                                {language === 'he' ? 'התקנת ממשק הניהול כאפליקציה בנייד' : 'Install Admin as an App'}
+                            </p>
+                            <p className="text-xs text-themeText/70 leading-relaxed">
+                                {canInstallPwa
+                                    ? (language === 'he'
+                                        ? 'התקיני אייקון מהיר במסך הבית לגישה ישירה וקבלת התראות Push על הזמנות חדשות.'
+                                        : 'Install a Home Screen icon for quick access and new order push notifications.')
+                                    : (language === 'he'
+                                        ? 'להתקנה ידנית באנדרואיד: פתחי ב-Chrome, לחצי על תפריט 3 הנקודות (⋮) למעלה ← "הוסף למסך הבית" / "התקן אפליקציה".'
+                                        : 'To install manually on Android: open in Chrome, tap the 3-dots menu (⋮) -> "Add to Home Screen" / "Install app".')}
+                            </p>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                        {canInstallPwa && (
+                            <button
+                                type="button"
+                                onClick={handleInstallPwa}
+                                disabled={installingPwa}
+                                className="flex items-center gap-2 bg-themePrimary text-themeHeaderBg px-4 py-2 rounded-xl font-bold text-xs hover:opacity-90 transition shadow-sm disabled:opacity-60"
+                            >
+                                {installingPwa ? <Loader2 size={14} className="animate-spin" /> : <Smartphone size={14} />}
+                                <span>{language === 'he' ? 'התקן כאפליקציה' : 'Install App'}</span>
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setInstallBannerDismissed(true)}
+                            aria-label={language === 'he' ? 'סגירה' : 'Dismiss'}
+                            className="p-2 rounded-lg text-themeText/50 hover:text-themeText hover:bg-themeBg transition"
+                        >
+                            <X size={16} />
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Sticky Tabs Navigation Bar */}
             <div className="sticky top-[72px] md:top-0 z-30 bg-themeBg/95 backdrop-blur-md border-b border-themeText/10 -mx-8 px-8 py-3 mb-8 shadow-sm">

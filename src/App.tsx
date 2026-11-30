@@ -35,6 +35,7 @@ import { Analytics } from '@vercel/analytics/react';
 import { CustomerQuoteView } from './components/CustomerQuoteView';
 import { NotificationBell } from './components/NotificationBell';
 import { api, ApiError } from './lib/api';
+import { initPwaInstallSupport } from './lib/push';
 
 const AdminDashboard = React.lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
@@ -114,6 +115,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Register push-only SW and capture Chrome's beforeinstallprompt early
+    initPwaInstallSupport();
+
     // Scrub deprecated legacy client admin flag if lingering in browser storage
     try {
       localStorage.removeItem('ayala_is_admin');

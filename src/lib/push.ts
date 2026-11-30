@@ -172,3 +172,81 @@ export async function unsubscribeCurrentDevice(): Promise<{ endpoint: string | n
 
   return { endpoint, deleted };
 }
+
+export interface BeforeInstallPromptEvent extends Event {
+  readonly platforms: string[];
+  readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+  prompt(): Promise<void>;
+}
+
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+let pwaInstalled = false;
+let pwaListenersInitialized = false;
+const pwaChangeListeners = new Set<() => void>();
+
+function notifyPwaChange(): void {
+  pwaChangeListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function initPwaInstallSupport(): void {
+  if (typeof window === 'undefined' || pwaListenersInitialized) return;
+  pwaListenersInitialized = true;
+
+  // Register push-only service worker on load so Android Chrome detects installability early
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // Ignore registration failures on unsupported contexts
+    });
+  }
+
+  window.addEventListener('beforeinstallprompt', (event: Event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event as BeforeInstallPromptEvent;
+    notifyPwaChange();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    pwaInstalled = true;
+    deferredInstallPrompt = null;
+    notifyPwaChange();
+  });
+}
+
+export function isPwaInstalled(): boolean {
+  return isStandaloneMode() || pwaInstalled;
+}
+
+export function canPromptPwaInstall(): boolean {
+  return Boolean(deferredInstallPrompt) && !isPwaInstalled();
+}
+
+export function subscribePwaInstallChange(listener: () => void): () => void {
+  pwaChangeListeners.add(listener);
+  return () => {
+    pwaChangeListeners.delete(listener);
+  };
+}
+
+export async function triggerPwaInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
+  if (!deferredInstallPrompt) return 'unavailable';
+  const promptEvent = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  notifyPwaChange();
+  try {
+    await promptEvent.prompt();
+    const choice = await promptEvent.userChoice;
+    if (choice.outcome === 'accepted') {
+      pwaInstalled = true;
+      notifyPwaChange();
+    }
+    return choice.outcome;
+  } catch {
+    return 'dismissed';
+  }
+}
