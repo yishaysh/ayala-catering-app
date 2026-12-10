@@ -22,9 +22,12 @@ import { DIETARY_DISCLAIMER, DIETARY_TAG_OPTIONS } from '../../shared/config';
 import { AccessibleModal } from './AccessibleModal';
 import { DishModalPage, hasHebrewChars, isNonFoodExtra } from './DishModalPage';
 import {
+  DEFAULT_PEEK_GAP_PX,
+  DEFAULT_PEEK_PAGE_WIDTH_RATIO,
   getAllDishesNavList,
-  PagerSwipeDebugEvent,
+  getRestTransformCss,
   usePagerSwipe,
+  type PagerSwipeDebugEvent,
 } from '../hooks/usePagerSwipe';
 import { api } from '../lib/api';
 
@@ -149,6 +152,9 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
 
   const hasPrev = Boolean(prevItem);
   const hasNext = Boolean(nextItem);
+  const enablePeek = navItems.length > 1;
+  const pageWidthRatio = enablePeek ? DEFAULT_PEEK_PAGE_WIDTH_RATIO : 1;
+  const gapPx = enablePeek ? DEFAULT_PEEK_GAP_PX : 0;
   const canNavigate = Boolean(itemToAdd) && !isZoomed && navItems.length > 1;
 
   const getDefaultQuantityForItem = useCallback(
@@ -219,6 +225,9 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
     isRtl: isHe,
     hasPrev,
     hasNext,
+    pageWidthRatio,
+    gapPx,
+    enableFirstTimeNudge: enablePeek,
     onNavigate: handleNavigateDish,
     onDebugEvent: isSwipeDebug ? setDebugSwipeInfo : undefined,
   });
@@ -634,10 +643,16 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
         onClose={closeDishModal}
         titleId="dish-modal-title"
         initialFocus="title"
+        showCloseButton={false}
         ariaLabel={itemToAdd ? getLocalizedItem(itemToAdd, language).name : 'Dish details'}
         closeLabel={isHe ? 'סגור חלון מנה' : 'Close dish details'}
         dir={isHe ? 'rtl' : 'ltr'}
-        contentClassName="bg-themeBg text-themeText w-full md:max-w-lg max-h-[min(88dvh,calc(var(--modal-vvh,100dvh)*0.88))] rounded-2xl md:rounded-3xl flex flex-col shadow-2xl overflow-hidden border border-themeText/15 relative"
+        overlayClassName="bg-black/70 backdrop-blur-sm p-2 sm:p-4"
+        contentClassName={
+          enablePeek
+            ? 'bg-transparent text-themeText w-full md:max-w-2xl max-h-[min(88dvh,calc(var(--modal-vvh,100dvh)*0.88))] flex flex-col overflow-hidden relative'
+            : 'bg-themeBg text-themeText w-full md:max-w-lg max-h-[min(88dvh,calc(var(--modal-vvh,100dvh)*0.88))] rounded-2xl md:rounded-3xl flex flex-col shadow-2xl overflow-hidden border border-themeText/15 relative'
+        }
       >
         {itemToAdd && (() => {
           const leftSlotItem = isHe ? nextItem : prevItem;
@@ -653,6 +668,10 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
             return undefined;
           };
 
+          const slotClassName = enablePeek
+            ? 'w-[80%] shrink-0 flex flex-col min-h-0'
+            : 'w-full shrink-0 flex flex-col min-h-0';
+
           const renderSlot = (slotItem: MenuItem | null, slotKey: string) => {
             if (!slotItem) {
               return (
@@ -662,13 +681,13 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                   ref={(el) => {
                     if (el) el.setAttribute('inert', '');
                   }}
-                  className="w-full shrink-0"
+                  className={enablePeek ? 'w-[80%] shrink-0' : 'w-full shrink-0'}
                 />
               );
             }
 
             return (
-              <div key={slotKey} className="w-full shrink-0 flex flex-col min-h-0">
+              <div key={slotKey} className={slotClassName}>
                 <DishModalPage
                   item={slotItem}
                   language={language}
@@ -678,6 +697,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                   notes=""
                   selectedMods={[]}
                   isPreview
+                  isPeekLayout={enablePeek}
                   hasValidImage={
                     isValidHttpMediaUrl(slotItem.image_url) && !failedImages[slotItem.id]
                   }
@@ -715,7 +735,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                     onClick={() => triggerSlide('prev')}
                     disabled={!hasPrev || isAnimating}
                     aria-label={isHe ? 'המנה הקודמת' : 'Previous dish'}
-                    className={`hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center justify-center absolute top-20 md:top-[6.5rem] -translate-y-1/2 start-3 z-20 w-11 h-11 rounded-full bg-black/55 text-white border border-white/20 shadow-md backdrop-blur-sm transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary ${
+                    className={`hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center justify-center absolute top-20 md:top-[6.5rem] -translate-y-1/2 start-1.5 z-30 w-11 h-11 rounded-full bg-black/55 text-white border border-white/20 shadow-md backdrop-blur-sm transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary ${
                       hasPrev
                         ? 'hover:bg-black/75 opacity-100'
                         : 'opacity-30 pointer-events-none'
@@ -734,7 +754,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                     onClick={() => triggerSlide('next')}
                     disabled={!hasNext || isAnimating}
                     aria-label={isHe ? 'המנה הבאה' : 'Next dish'}
-                    className={`hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center justify-center absolute top-20 md:top-[6.5rem] -translate-y-1/2 end-3 z-20 w-11 h-11 rounded-full bg-black/55 text-white border border-white/20 shadow-md backdrop-blur-sm transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary ${
+                    className={`hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center justify-center absolute top-20 md:top-[6.5rem] -translate-y-1/2 end-1.5 z-30 w-11 h-11 rounded-full bg-black/55 text-white border border-white/20 shadow-md backdrop-blur-sm transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary ${
                       hasNext
                         ? 'hover:bg-black/75 opacity-100'
                         : 'opacity-30 pointer-events-none'
@@ -760,11 +780,14 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                   ref={trackRef}
                   dir="ltr"
                   className="flex flex-row flex-auto min-h-0 w-full"
-                  style={{ transform: 'translate3d(-100%, 0, 0)' }}
+                  style={{
+                    transform: getRestTransformCss(pageWidthRatio, gapPx),
+                    gap: gapPx ? `${gapPx}px` : undefined,
+                  }}
                 >
                   {renderSlot(leftSlotItem, `left-${leftSlotItem?.id ?? 'empty'}`)}
 
-                  <div className="w-full shrink-0 flex flex-col min-h-0">
+                  <div className={slotClassName}>
                     <DishModalPage
                       item={itemToAdd}
                       language={language}
@@ -773,6 +796,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                       quantity={addQuantity}
                       notes={notes}
                       selectedMods={selectedMods}
+                      isPeekLayout={enablePeek}
                       hasValidImage={
                         isValidHttpMediaUrl(itemToAdd.image_url) && !failedImages[itemToAdd.id]
                       }
@@ -784,6 +808,8 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                       categoryLabel={getCategoryLabel(itemToAdd.category)}
                       scrollContainerRef={activeScrollRef}
                       titleRef={activeTitleRef}
+                      onClose={closeDishModal}
+                      closeLabel={isHe ? 'סגור חלון מנה' : 'Close dish details'}
                       onZoom={() => setIsZoomed(true)}
                       onQuantityChange={setAddQuantity}
                       onToggleMod={toggleMod}

@@ -2,13 +2,20 @@
 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import {
   applyEdgeResistance,
+  computePagerMetrics,
   decideAxisLock,
   decideSwipeCommit,
+  DEFAULT_PEEK_GAP_PX,
+  DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+  DISH_SWIPE_HINT_STORAGE_KEY,
   getAllDishesNavList,
+  getRestTransformCss,
   getSwipeDirectionSign,
+  usePagerSwipe,
+  type UsePagerSwipeOptions,
 } from '../src/hooks/usePagerSwipe.js';
 import {
   getBackButtonStackSize,
@@ -750,5 +757,331 @@ describe('AccessibleModal initialFocus', () => {
     const textareaEl = document.getElementById('test-notes');
     expect(textareaEl).not.toBeNull();
     expect(document.activeElement).toBe(textareaEl);
+  });
+});
+
+describe('computePagerMetrics & getRestTransformCss', () => {
+  it('computes default full-width pager metrics and rest CSS for (500, 1, 0)', () => {
+    expect(computePagerMetrics(500, 1, 0)).toEqual({
+      pageWidth: 500,
+      step: 500,
+      restOffset: -500,
+    });
+    expect(getRestTransformCss(1, 0)).toBe('translate3d(-100%, 0, 0)');
+  });
+
+  it('computes Edge Peek metrics and rest CSS for (500, 0.8, 8)', () => {
+    const metrics = computePagerMetrics(500, DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+    expect(metrics).toEqual({
+      pageWidth: 400,
+      step: 408,
+      restOffset: -358,
+    });
+
+    // Slot 1 sits centered at [50, 450], leaving 42px of neighbor peek on both left and right edges.
+    const slot1Left = metrics.restOffset + metrics.step;
+    const slot1Right = slot1Left + metrics.pageWidth;
+    const leftPeek = metrics.restOffset + metrics.pageWidth;
+    const rightPeek = 500 - (slot1Right + DEFAULT_PEEK_GAP_PX);
+    expect(slot1Left).toBe(50);
+    expect(slot1Right).toBe(450);
+    expect(leftPeek).toBe(42);
+    expect(rightPeek).toBe(42);
+
+    expect(getRestTransformCss(DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX)).toBe(
+      'translate3d(calc(-70% - 8px), 0, 0)'
+    );
+  });
+
+  it('computes phone viewport Edge Peek metrics for (360, 0.8, 8)', () => {
+    const metrics = computePagerMetrics(360, DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+    expect(metrics).toEqual({
+      pageWidth: 288,
+      step: 296,
+      restOffset: -260,
+    });
+
+    const leftPeek = metrics.restOffset + metrics.pageWidth;
+    const rightPeek = 360 - (metrics.restOffset + 2 * metrics.step);
+    expect(leftPeek).toBe(28);
+    expect(rightPeek).toBe(28);
+    expect(leftPeek / metrics.pageWidth).toBeCloseTo(28 / 288, 5);
+  });
+});
+
+interface PagerSwipeHarnessProps {
+  options: UsePagerSwipeOptions;
+}
+
+const PagerSwipeHarness: React.FC<PagerSwipeHarnessProps> = ({ options }) => {
+  const { viewportRef, trackRef, pointerHandlers } = usePagerSwipe(options);
+  return React.createElement(
+    'div',
+    {
+      ref: viewportRef,
+      'data-testid': 'pager-viewport',
+      ...pointerHandlers,
+    },
+    React.createElement('div', {
+      ref: trackRef,
+      'data-testid': 'pager-track',
+    })
+  );
+};
+
+describe('usePagerSwipe first-time nudge lifecycle', () => {
+  const originalMatchMedia = window.matchMedia;
+
+  const mockReducedMotion = (reduced: boolean) => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: reduced && query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    mockReducedMotion(false);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    window.localStorage.clear();
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+  });
+
+  it('nudges ~17% toward next after 700ms in RTL, springs back to rest CSS, and persists dishSwipeHintSeen', () => {
+    const onNavigate = vi.fn();
+    const { getByTestId } = render(
+      React.createElement(PagerSwipeHarness, {
+        options: {
+          enabled: true,
+          isRtl: true,
+          hasPrev: false,
+          hasNext: true,
+          pageWidthRatio: DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+          gapPx: DEFAULT_PEEK_GAP_PX,
+          enableFirstTimeNudge: true,
+          onNavigate,
+        },
+      })
+    );
+
+    const viewport = getByTestId('pager-viewport') as HTMLDivElement;
+    const track = getByTestId('pager-track') as HTMLDivElement;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 500 });
+
+    const restCss = getRestTransformCss(DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+    expect(track.style.transform).toBe(restCss);
+    expect(window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY)).toBeNull();
+
+    // Advance 700ms -> nudge moves track ~17% toward next (RTL dirSign = +1).
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+
+    const { step, restOffset } = computePagerMetrics(
+      500,
+      DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+      DEFAULT_PEEK_GAP_PX
+    );
+    const expectedNudgeX = restOffset + 1 * step * 0.17;
+    expect(track.style.transform).toBe(`translate3d(${expectedNudgeX}px, 0, 0)`);
+    expect(window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY)).toBeNull();
+
+    // Advance through spring-back (280ms) and finish (290ms).
+    act(() => {
+      vi.advanceTimersByTime(280);
+    });
+    expect(track.style.transform).toBe(restCss);
+
+    act(() => {
+      vi.advanceTimersByTime(290);
+    });
+    expect(track.style.transform).toBe(restCss);
+    expect(window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY)).toBe('1');
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not nudge on subsequent mounts when dishSwipeHintSeen is already "1"', () => {
+    window.localStorage.setItem(DISH_SWIPE_HINT_STORAGE_KEY, '1');
+
+    const { getByTestId } = render(
+      React.createElement(PagerSwipeHarness, {
+        options: {
+          enabled: true,
+          isRtl: true,
+          hasPrev: true,
+          hasNext: true,
+          pageWidthRatio: DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+          gapPx: DEFAULT_PEEK_GAP_PX,
+          enableFirstTimeNudge: true,
+          onNavigate: vi.fn(),
+        },
+      })
+    );
+
+    const viewport = getByTestId('pager-viewport') as HTMLDivElement;
+    const track = getByTestId('pager-track') as HTMLDivElement;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 500 });
+
+    const restCss = getRestTransformCss(DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+    expect(track.style.transform).toBe(restCss);
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    expect(track.style.transform).toBe(restCss);
+  });
+
+  it('skips nudge animation under prefers-reduced-motion: reduce and persists dishSwipeHintSeen', () => {
+    mockReducedMotion(true);
+
+    const { getByTestId } = render(
+      React.createElement(PagerSwipeHarness, {
+        options: {
+          enabled: true,
+          isRtl: true,
+          hasPrev: false,
+          hasNext: true,
+          pageWidthRatio: DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+          gapPx: DEFAULT_PEEK_GAP_PX,
+          enableFirstTimeNudge: true,
+          onNavigate: vi.fn(),
+        },
+      })
+    );
+
+    const viewport = getByTestId('pager-viewport') as HTMLDivElement;
+    const track = getByTestId('pager-track') as HTMLDivElement;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 500 });
+
+    const restCss = getRestTransformCss(DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+    expect(window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY)).toBe('1');
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    expect(track.style.transform).toBe(restCss);
+  });
+
+  it('skips nudge completely for a single dish (hasPrev: false, hasNext: false)', () => {
+    const { getByTestId } = render(
+      React.createElement(PagerSwipeHarness, {
+        options: {
+          enabled: true,
+          isRtl: true,
+          hasPrev: false,
+          hasNext: false,
+          pageWidthRatio: DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+          gapPx: DEFAULT_PEEK_GAP_PX,
+          enableFirstTimeNudge: true,
+          onNavigate: vi.fn(),
+        },
+      })
+    );
+
+    const viewport = getByTestId('pager-viewport') as HTMLDivElement;
+    const track = getByTestId('pager-track') as HTMLDivElement;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 500 });
+
+    const restCss = getRestTransformCss(DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    expect(track.style.transform).toBe(restCss);
+    expect(window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY)).toBeNull();
+  });
+
+  it('persists dishSwipeHintSeen immediately and cancels nudge when user swipes before 700ms', () => {
+    const onNavigate = vi.fn();
+    const { getByTestId } = render(
+      React.createElement(PagerSwipeHarness, {
+        options: {
+          enabled: true,
+          isRtl: true,
+          hasPrev: false,
+          hasNext: true,
+          pageWidthRatio: DEFAULT_PEEK_PAGE_WIDTH_RATIO,
+          gapPx: DEFAULT_PEEK_GAP_PX,
+          enableFirstTimeNudge: true,
+          onNavigate,
+        },
+      })
+    );
+
+    const viewport = getByTestId('pager-viewport') as HTMLDivElement;
+    const track = getByTestId('pager-track') as HTMLDivElement;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 500 });
+
+    // Advance 200ms (< 700ms nudge delay), then simulate a full horizontal swipe committing to next in RTL (+dx).
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    act(() => {
+      fireEvent.pointerDown(viewport, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 100,
+        clientY: 200,
+        button: 0,
+      });
+      fireEvent.pointerMove(viewport, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 140,
+        clientY: 202,
+      });
+      fireEvent.pointerMove(viewport, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 250,
+        clientY: 204,
+      });
+      fireEvent.pointerUp(viewport, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 250,
+        clientY: 204,
+      });
+    });
+
+    // Persisted immediately on committed swipe.
+    expect(window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY)).toBe('1');
+
+    // Finish settle animation fallback timer (240ms + 60ms) and advance well past 700ms.
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(onNavigate).toHaveBeenCalledWith('next');
+
+    const restCss = getRestTransformCss(DEFAULT_PEEK_PAGE_WIDTH_RATIO, DEFAULT_PEEK_GAP_PX);
+    expect(track.style.transform).toBe(restCss);
+
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(track.style.transform).toBe(restCss);
   });
 });

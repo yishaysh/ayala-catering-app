@@ -1,7 +1,7 @@
 // Presentational dish modal body shared by both the active dish page and inert neighbor previews.
 
 import React, { useEffect, useRef } from 'react';
-import { Check, Info, Maximize2, Minus, Plus } from 'lucide-react';
+import { Check, Info, Maximize2, Minus, Plus, X } from 'lucide-react';
 import { MenuItem } from '../types';
 import { getLocalizedItem, Translations } from '../store';
 
@@ -30,8 +30,11 @@ export interface DishModalPageProps {
   t: Translations;
   positionLabel?: string;
   categoryLabel?: string;
+  isPeekLayout?: boolean;
   scrollContainerRef?: React.RefObject<HTMLDivElement>;
   titleRef?: React.RefObject<HTMLHeadingElement>;
+  onClose?: () => void;
+  closeLabel?: string;
   onZoom?: () => void;
   onQuantityChange?: (nextQuantity: number) => void;
   onToggleMod?: (mod: string) => void;
@@ -55,8 +58,11 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
   t,
   positionLabel,
   categoryLabel,
+  isPeekLayout = false,
   scrollContainerRef,
   titleRef,
+  onClose,
+  closeLabel,
   onZoom,
   onQuantityChange,
   onToggleMod,
@@ -101,13 +107,29 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
           : undefined
       }
       className={`flex flex-col flex-auto min-h-0 w-full ${
-        isPreview ? 'select-none pointer-events-none' : ''
+        isPeekLayout
+          ? 'rounded-2xl md:rounded-3xl bg-themeBg border border-themeText/15 shadow-2xl overflow-hidden'
+          : ''
+      } ${isPreview ? 'select-none pointer-events-none' : ''} ${
+        isPreview && isPeekLayout ? 'opacity-85' : ''
       }`}
     >
       {/* Hero image header */}
       <div className="relative h-40 md:h-52 bg-themeBg shrink-0 group">
         {renderMedia(item, localItem.name)}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pointer-events-none" />
+
+        {!isPreview && onClose && (
+          <button
+            type="button"
+            data-no-swipe="true"
+            onClick={onClose}
+            aria-label={closeLabel || (isHe ? 'סגור' : 'Close')}
+            className="absolute top-3 end-3 z-20 p-2 rounded-full bg-themeCardBg/90 text-themeText hover:bg-themeText/10 border border-themeText/15 shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary"
+          >
+            <X size={20} />
+          </button>
+        )}
 
         {!isPreview && hasValidImage && onZoom && (
           <button

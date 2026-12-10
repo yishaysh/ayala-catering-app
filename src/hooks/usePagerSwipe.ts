@@ -9,9 +9,79 @@ const SETTLE_DURATION_MS = 240;
 const TRIGGER_SLIDE_DURATION_MS = 220;
 const TRANSITION_FALLBACK_BUFFER_MS = 60;
 const SETTLE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const NUDGE_DELAY_MS = 700;
+const NUDGE_OUT_DURATION_MS = 260;
+const NUDGE_SPRING_BACK_DELAY_MS = 280;
+const NUDGE_SPRING_BACK_DURATION_MS = 280;
+const NUDGE_FINISH_DELAY_MS = 290;
+const NUDGE_OFFSET_RATIO = 0.17;
 const BLOCKED_SWIPE_TARGET_SELECTOR =
   'textarea, input, select, [contenteditable="true"], [data-no-swipe="true"]';
 const CLICKABLE_CONTROL_SELECTOR = 'button, a, label, [role="button"]';
+
+export const DISH_SWIPE_HINT_STORAGE_KEY = 'dishSwipeHintSeen';
+export const DEFAULT_PEEK_PAGE_WIDTH_RATIO = 0.8;
+export const DEFAULT_PEEK_GAP_PX = 8;
+
+export interface PagerMetrics {
+  pageWidth: number;
+  step: number;
+  restOffset: number;
+}
+
+/**
+ * Computes pixel track geometry for the 3-slot pager carousel, supporting both
+ * full-width pages (`pageWidthRatio = 1, gapPx = 0`) and Edge Peek layouts.
+ */
+export function computePagerMetrics(
+  viewportWidth: number,
+  pageWidthRatio = 1,
+  gapPx = 0
+): PagerMetrics {
+  const pageWidth = viewportWidth * pageWidthRatio;
+  const step = pageWidth + gapPx;
+  const restOffset = (viewportWidth - pageWidth) / 2 - step;
+  return { pageWidth, step, restOffset };
+}
+
+/**
+ * Returns the CSS `translate3d(...)` transform string that centers slot 1 at rest.
+ */
+export function getRestTransformCss(pageWidthRatio = 1, gapPx = 0): string {
+  if (pageWidthRatio === 1 && gapPx === 0) {
+    return 'translate3d(-100%, 0, 0)';
+  }
+  const restPercent = Number((((1 - 3 * pageWidthRatio) / 2) * 100).toFixed(6));
+  return `translate3d(calc(${restPercent}% - ${gapPx}px), 0, 0)`;
+}
+
+/**
+ * Safely checks whether the user has already seen or dismissed the first-time swipe hint.
+ */
+export function hasSeenSwipeHint(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    return window.localStorage.getItem(DISH_SWIPE_HINT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely persists that the first-time swipe hint has been seen.
+ */
+export function markSwipeHintSeen(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(DISH_SWIPE_HINT_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage write failures in private browsing or restricted environments.
+  }
+}
 
 export type AxisLock = 'horizontal' | 'vertical' | 'undecided';
 
@@ -171,6 +241,9 @@ export interface UsePagerSwipeOptions {
   hasNext: boolean;
   onNavigate: (direction: 'prev' | 'next') => void;
   onDebugEvent?: (info: PagerSwipeDebugEvent) => void;
+  pageWidthRatio?: number;
+  gapPx?: number;
+  enableFirstTimeNudge?: boolean;
 }
 
 export interface UsePagerSwipeResult {
@@ -199,11 +272,21 @@ interface DragState {
   startY: number;
   lastX: number;
   axis: AxisLock;
+  viewportWidth: number;
   pageWidth: number;
+  step: number;
+  restOffset: number;
   samples: PointerSample[];
   capturedElement: HTMLDivElement | null;
   hasCapture: boolean;
   startedOnControl: boolean;
+}
+
+interface NudgeState {
+  delayTimer: ReturnType<typeof setTimeout> | null;
+  springBackTimer: ReturnType<typeof setTimeout> | null;
+  finishTimer: ReturnType<typeof setTimeout> | null;
+  animating: boolean;
 }
 
 function prefersReducedMotion(): boolean {
@@ -227,10 +310,14 @@ function computeVelocityPxPerMs(samples: PointerSample[]): number {
   return (newest.x - oldest.x) / dt;
 }
 
-function resetTrackToCenter(track: HTMLDivElement | null): void {
+function resetTrackToCenter(
+  track: HTMLDivElement | null,
+  pageWidthRatio = 1,
+  gapPx = 0
+): void {
   if (!track) return;
   track.style.transition = 'none';
-  track.style.transform = 'translate3d(-100%, 0, 0)';
+  track.style.transform = getRestTransformCss(pageWidthRatio, gapPx);
   track.style.willChange = '';
 }
 
@@ -260,6 +347,10 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
+  const pageWidthRatio = options.pageWidthRatio ?? 1;
+  const gapPx = options.gapPx ?? 0;
+  const enableFirstTimeNudge = options.enableFirstTimeNudge ?? false;
+
   const isAnimatingRef = useRef(false);
   const needsTrackResetRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
@@ -267,6 +358,12 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
   const cleanupSettleRef = useRef<(() => void) | null>(null);
   const suppressNextClickRef = useRef(false);
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nudgeRef = useRef<NudgeState>({
+    delayTimer: null,
+    springBackTimer: null,
+    finishTimer: null,
+    animating: false,
+  });
 
   const dragRef = useRef<DragState>({
     active: false,
@@ -275,7 +372,10 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
     startY: 0,
     lastX: 0,
     axis: 'undecided',
+    viewportWidth: 0,
     pageWidth: 0,
+    step: 0,
+    restOffset: 0,
     samples: [],
     capturedElement: null,
     hasCapture: false,
@@ -337,23 +437,55 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
     dragRef.current.startedOnControl = false;
   }, [releaseCaptureIfHeld]);
 
-  // Keep the track centered at -100% on initial mount.
-  useLayoutEffect(() => {
-    resetTrackToCenter(trackRef.current);
+  const cancelNudge = useCallback((resetTrackIfAnimating = true) => {
+    const nudge = nudgeRef.current;
+    if (nudge.delayTimer !== null) {
+      clearTimeout(nudge.delayTimer);
+      nudge.delayTimer = null;
+    }
+    if (nudge.springBackTimer !== null) {
+      clearTimeout(nudge.springBackTimer);
+      nudge.springBackTimer = null;
+    }
+    if (nudge.finishTimer !== null) {
+      clearTimeout(nudge.finishTimer);
+      nudge.finishTimer = null;
+    }
+    if (nudge.animating) {
+      nudge.animating = false;
+      if (resetTrackIfAnimating) {
+        resetTrackToCenter(
+          trackRef.current,
+          optionsRef.current.pageWidthRatio ?? 1,
+          optionsRef.current.gapPx ?? 0
+        );
+      }
+    }
   }, []);
 
-  // Synchronously snap the track back to -100% in the same commit as onNavigate so there is no flicker.
+  // Keep the track centered at rest on initial mount and whenever layout metrics change while idle.
+  useLayoutEffect(() => {
+    if (!dragRef.current.active && !isAnimatingRef.current) {
+      resetTrackToCenter(trackRef.current, pageWidthRatio, gapPx);
+    }
+  }, [pageWidthRatio, gapPx]);
+
+  // Synchronously snap the track back to rest in the same commit as onNavigate so there is no flicker.
   useLayoutEffect(() => {
     if (!needsTrackResetRef.current) return;
     needsTrackResetRef.current = false;
-    resetTrackToCenter(trackRef.current);
+    resetTrackToCenter(
+      trackRef.current,
+      optionsRef.current.pageWidthRatio ?? 1,
+      optionsRef.current.gapPx ?? 0
+    );
   }, [isAnimating]);
 
   const runSettleAnimation = useCallback(
     (
       decision: 'next' | 'prev' | 'stay',
       durationMs: number,
-      pageWidth: number,
+      metrics: PagerMetrics,
       currentOffsetDeltaPx: number
     ) => {
       cancelPendingRaf();
@@ -365,9 +497,11 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
 
       const track = trackRef.current;
       const effectiveDuration = prefersReducedMotion() ? 0 : durationMs;
+      const currentRatio = optionsRef.current.pageWidthRatio ?? 1;
+      const currentGap = optionsRef.current.gapPx ?? 0;
 
       if (!track || effectiveDuration <= 0) {
-        resetTrackToCenter(track);
+        resetTrackToCenter(track, currentRatio, currentGap);
         isAnimatingRef.current = false;
         setIsAnimating(false);
         if (decision !== 'stay') {
@@ -378,7 +512,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
 
       // Skip transition when springing back from a zero-displacement drag (transitionend would not fire).
       if (decision === 'stay' && Math.abs(currentOffsetDeltaPx) < 0.5) {
-        resetTrackToCenter(track);
+        resetTrackToCenter(track, currentRatio, currentGap);
         isAnimatingRef.current = false;
         setIsAnimating(false);
         return;
@@ -387,13 +521,13 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       const dirSign = getSwipeDirectionSign(optionsRef.current.isRtl);
       let targetTransform: string;
       if (decision === 'next') {
-        const targetPx = -pageWidth + dirSign * pageWidth;
+        const targetPx = metrics.restOffset + dirSign * metrics.step;
         targetTransform = `translate3d(${targetPx}px, 0, 0)`;
       } else if (decision === 'prev') {
-        const targetPx = -pageWidth - dirSign * pageWidth;
+        const targetPx = metrics.restOffset - dirSign * metrics.step;
         targetTransform = `translate3d(${targetPx}px, 0, 0)`;
       } else {
-        targetTransform = `translate3d(${-pageWidth}px, 0, 0)`;
+        targetTransform = `translate3d(${metrics.restOffset}px, 0, 0)`;
       }
 
       isAnimatingRef.current = true;
@@ -451,7 +585,13 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
     if (!drag.active) return;
 
     const wasHorizontal = drag.axis === 'horizontal';
-    const pageWidth = drag.pageWidth || viewportRef.current?.clientWidth || 0;
+    const currentRatio = optionsRef.current.pageWidthRatio ?? 1;
+    const currentGap = optionsRef.current.gapPx ?? 0;
+    const viewportWidth = drag.viewportWidth || viewportRef.current?.clientWidth || 0;
+    const metrics: PagerMetrics =
+      drag.pageWidth > 0
+        ? { pageWidth: drag.pageWidth, step: drag.step, restOffset: drag.restOffset }
+        : computePagerMetrics(viewportWidth, currentRatio, currentGap);
     const rawDx = drag.lastX - drag.startX;
     const { isRtl, hasPrev, hasNext } = optionsRef.current;
     const resistedDx = applyEdgeResistance(rawDx, isRtl, hasPrev, hasNext);
@@ -459,8 +599,8 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
     clearDragState();
     scheduleClickSuppressionReset();
 
-    if (wasHorizontal && pageWidth > 0) {
-      runSettleAnimation('stay', SETTLE_DURATION_MS, pageWidth, resistedDx);
+    if (wasHorizontal && metrics.pageWidth > 0) {
+      runSettleAnimation('stay', SETTLE_DURATION_MS, metrics, resistedDx);
     } else {
       cancelPendingRaf();
     }
@@ -475,11 +615,16 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       if (direction === 'prev' && !hasPrev) return;
       if (direction === 'next' && !hasNext) return;
 
-      const track = trackRef.current;
-      const pageWidth = viewportRef.current?.clientWidth ?? 0;
+      cancelNudge(true);
 
-      if (!track || pageWidth <= 0 || prefersReducedMotion()) {
-        resetTrackToCenter(track);
+      const track = trackRef.current;
+      const viewportWidth = viewportRef.current?.clientWidth ?? 0;
+      const currentRatio = optionsRef.current.pageWidthRatio ?? 1;
+      const currentGap = optionsRef.current.gapPx ?? 0;
+      const metrics = computePagerMetrics(viewportWidth, currentRatio, currentGap);
+
+      if (!track || metrics.pageWidth <= 0 || prefersReducedMotion()) {
+        resetTrackToCenter(track, currentRatio, currentGap);
         optionsRef.current.onNavigate(direction);
         return;
       }
@@ -487,13 +632,13 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       // Establish pixel-exact starting position before transitioning to the target slot.
       track.style.willChange = 'transform';
       track.style.transition = 'none';
-      track.style.transform = `translate3d(${-pageWidth}px, 0, 0)`;
+      track.style.transform = `translate3d(${metrics.restOffset}px, 0, 0)`;
       // Force layout so the browser commits the starting transform before animating.
       void track.offsetWidth;
 
-      runSettleAnimation(direction, TRIGGER_SLIDE_DURATION_MS, pageWidth, pageWidth);
+      runSettleAnimation(direction, TRIGGER_SLIDE_DURATION_MS, metrics, metrics.step);
     },
-    [runSettleAnimation]
+    [cancelNudge, runSettleAnimation]
   );
 
   const onPointerDown = useCallback<React.PointerEventHandler<HTMLDivElement>>(
@@ -501,6 +646,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       if (!optionsRef.current.enabled || isAnimatingRef.current || dragRef.current.active) {
         return;
       }
+      cancelNudge(true);
       if (e.pointerType === 'mouse' && e.button !== 0) {
         return;
       }
@@ -508,10 +654,16 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
         return;
       }
 
-      const pageWidth = viewportRef.current?.clientWidth ?? 0;
-      if (pageWidth <= 0) {
+      const viewportWidth = viewportRef.current?.clientWidth ?? 0;
+      if (viewportWidth <= 0) {
         return;
       }
+
+      const metrics = computePagerMetrics(
+        viewportWidth,
+        optionsRef.current.pageWidthRatio ?? 1,
+        optionsRef.current.gapPx ?? 0
+      );
 
       const startedOnControl = isClickableControl(e.target);
       let capturedElement: HTMLDivElement | null = null;
@@ -537,7 +689,10 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
         startY: e.clientY,
         lastX: e.clientX,
         axis: 'undecided',
-        pageWidth,
+        viewportWidth,
+        pageWidth: metrics.pageWidth,
+        step: metrics.step,
+        restOffset: metrics.restOffset,
         samples: [{ x: e.clientX, t: now }],
         capturedElement,
         hasCapture,
@@ -552,7 +707,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
         captured: hasCapture,
       });
     },
-    [emitDebug]
+    [cancelNudge, emitDebug]
   );
 
   const onPointerMove = useCallback<React.PointerEventHandler<HTMLDivElement>>(
@@ -628,7 +783,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
 
       const { isRtl, hasPrev, hasNext } = optionsRef.current;
       const resistedDx = applyEdgeResistance(dx, isRtl, hasPrev, hasNext);
-      pendingTransformPxRef.current = -drag.pageWidth + resistedDx;
+      pendingTransformPxRef.current = drag.restOffset + resistedDx;
 
       if (rafIdRef.current === null) {
         rafIdRef.current = requestAnimationFrame(() => {
@@ -652,7 +807,11 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       }
 
       const wasHorizontal = drag.axis === 'horizontal';
-      const pageWidth = drag.pageWidth;
+      const metrics: PagerMetrics = {
+        pageWidth: drag.pageWidth,
+        step: drag.step,
+        restOffset: drag.restOffset,
+      };
       const rawDx = e.clientX - drag.startX;
       const rawDy = e.clientY - drag.startY;
       const now = e.timeStamp || performance.now();
@@ -683,14 +842,18 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       const resistedDx = applyEdgeResistance(rawDx, isRtl, hasPrev, hasNext);
       const decision = decideSwipeCommit({
         dragDelta: rawDx,
-        pageWidth,
+        pageWidth: metrics.pageWidth,
         velocityPxPerMs,
         isRtl,
         hasPrev,
         hasNext,
       });
 
-      runSettleAnimation(decision, SETTLE_DURATION_MS, pageWidth, resistedDx);
+      if (decision === 'next' || decision === 'prev') {
+        markSwipeHintSeen();
+      }
+
+      runSettleAnimation(decision, SETTLE_DURATION_MS, metrics, resistedDx);
     },
     [clearDragState, emitDebug, runSettleAnimation, scheduleClickSuppressionReset]
   );
@@ -805,6 +968,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       if (!optionsRef.current.enabled || isAnimatingRef.current || dragRef.current.active) {
         return;
       }
+      cancelNudge(true);
       if (e.touches.length !== 1) {
         return;
       }
@@ -812,13 +976,19 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
         return;
       }
 
-      const pageWidth = viewport.clientWidth;
-      if (pageWidth <= 0) {
+      const viewportWidth = viewport.clientWidth;
+      if (viewportWidth <= 0) {
         return;
       }
 
       const touch = e.touches.item(0);
       if (!touch) return;
+
+      const metrics = computePagerMetrics(
+        viewportWidth,
+        optionsRef.current.pageWidthRatio ?? 1,
+        optionsRef.current.gapPx ?? 0
+      );
 
       const now = e.timeStamp || performance.now();
       dragRef.current = {
@@ -828,7 +998,10 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
         startY: touch.clientY,
         lastX: touch.clientX,
         axis: 'undecided',
-        pageWidth,
+        viewportWidth,
+        pageWidth: metrics.pageWidth,
+        step: metrics.step,
+        restOffset: metrics.restOffset,
         samples: [{ x: touch.clientX, t: now }],
         capturedElement: null,
         hasCapture: false,
@@ -908,7 +1081,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
 
       const { isRtl, hasPrev, hasNext } = optionsRef.current;
       const resistedDx = applyEdgeResistance(dx, isRtl, hasPrev, hasNext);
-      pendingTransformPxRef.current = -drag.pageWidth + resistedDx;
+      pendingTransformPxRef.current = drag.restOffset + resistedDx;
 
       if (rafIdRef.current === null) {
         rafIdRef.current = requestAnimationFrame(() => {
@@ -930,7 +1103,11 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       if (!touch) return;
 
       const wasHorizontal = drag.axis === 'horizontal';
-      const pageWidth = drag.pageWidth;
+      const metrics: PagerMetrics = {
+        pageWidth: drag.pageWidth,
+        step: drag.step,
+        restOffset: drag.restOffset,
+      };
       const rawDx = touch.clientX - drag.startX;
       const rawDy = touch.clientY - drag.startY;
       const now = e.timeStamp || performance.now();
@@ -961,14 +1138,18 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       const resistedDx = applyEdgeResistance(rawDx, isRtl, hasPrev, hasNext);
       const decision = decideSwipeCommit({
         dragDelta: rawDx,
-        pageWidth,
+        pageWidth: metrics.pageWidth,
         velocityPxPerMs,
         isRtl,
         hasPrev,
         hasNext,
       });
 
-      runSettleAnimation(decision, SETTLE_DURATION_MS, pageWidth, resistedDx);
+      if (decision === 'next' || decision === 'prev') {
+        markSwipeHintSeen();
+      }
+
+      runSettleAnimation(decision, SETTLE_DURATION_MS, metrics, resistedDx);
     };
 
     const handleTouchCancel = () => {
@@ -998,11 +1179,93 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
   }, [
     abortDrag,
     armClickSuppression,
+    cancelNudge,
     clearDragState,
     emitDebug,
     options.enabled,
     runSettleAnimation,
     scheduleClickSuppressionReset,
+  ]);
+
+  // First-time nudge animation hinting horizontal swipe affordance once per user.
+  useEffect(() => {
+    if (!options.enabled || !enableFirstTimeNudge || (!options.hasNext && !options.hasPrev)) {
+      return;
+    }
+    if (hasSeenSwipeHint()) {
+      return;
+    }
+    if (prefersReducedMotion()) {
+      markSwipeHintSeen();
+      return;
+    }
+
+    nudgeRef.current.delayTimer = setTimeout(() => {
+      nudgeRef.current.delayTimer = null;
+      if (hasSeenSwipeHint() || dragRef.current.active || isAnimatingRef.current) {
+        return;
+      }
+
+      const viewport = viewportRef.current;
+      const track = trackRef.current;
+      if (!viewport || !track) {
+        return;
+      }
+
+      const viewportWidth = viewport.clientWidth;
+      if (viewportWidth <= 0) {
+        return;
+      }
+
+      const metrics = computePagerMetrics(viewportWidth, pageWidthRatio, gapPx);
+      const dirSign = getSwipeDirectionSign(options.isRtl);
+      const nudgeSign = options.hasNext ? dirSign : -dirSign;
+      const nudgeX = metrics.restOffset + nudgeSign * metrics.step * NUDGE_OFFSET_RATIO;
+
+      nudgeRef.current.animating = true;
+      track.style.willChange = 'transform';
+      track.style.transition = `transform ${NUDGE_OUT_DURATION_MS}ms ${SETTLE_EASING}`;
+      track.style.transform = `translate3d(${nudgeX}px, 0, 0)`;
+
+      nudgeRef.current.springBackTimer = setTimeout(() => {
+        nudgeRef.current.springBackTimer = null;
+        if (!nudgeRef.current.animating || dragRef.current.active || isAnimatingRef.current) {
+          return;
+        }
+        const activeTrack = trackRef.current;
+        if (!activeTrack) {
+          nudgeRef.current.animating = false;
+          return;
+        }
+
+        activeTrack.style.transition = `transform ${NUDGE_SPRING_BACK_DURATION_MS}ms ${SETTLE_EASING}`;
+        activeTrack.style.transform = getRestTransformCss(pageWidthRatio, gapPx);
+
+        nudgeRef.current.finishTimer = setTimeout(() => {
+          nudgeRef.current.finishTimer = null;
+          nudgeRef.current.animating = false;
+          const settledTrack = trackRef.current;
+          if (settledTrack && !dragRef.current.active && !isAnimatingRef.current) {
+            settledTrack.style.transition = 'none';
+            settledTrack.style.willChange = '';
+          }
+          markSwipeHintSeen();
+        }, NUDGE_FINISH_DELAY_MS);
+      }, NUDGE_SPRING_BACK_DELAY_MS);
+    }, NUDGE_DELAY_MS);
+
+    return () => {
+      cancelNudge(true);
+    };
+  }, [
+    cancelNudge,
+    enableFirstTimeNudge,
+    gapPx,
+    options.enabled,
+    options.hasNext,
+    options.hasPrev,
+    options.isRtl,
+    pageWidthRatio,
   ]);
 
   // Abort active drag if pager becomes disabled.
@@ -1027,7 +1290,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       if (!drag.active) return;
 
       const currentWidth = viewportRef.current?.clientWidth || window.innerWidth;
-      if (Math.abs(currentWidth - drag.pageWidth) > 2) {
+      if (Math.abs(currentWidth - drag.viewportWidth) > 2) {
         abortDrag();
       }
     };
@@ -1045,6 +1308,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
   useEffect(() => {
     return () => {
       cancelPendingRaf();
+      cancelNudge(false);
       if (suppressClickTimerRef.current !== null) {
         clearTimeout(suppressClickTimerRef.current);
         suppressClickTimerRef.current = null;
@@ -1055,7 +1319,7 @@ export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResul
       }
       clearDragState();
     };
-  }, [cancelPendingRaf, clearDragState]);
+  }, [cancelNudge, cancelPendingRaf, clearDragState]);
 
   const pointerHandlers = useMemo(
     () => ({
