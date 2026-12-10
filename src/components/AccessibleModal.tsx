@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { useBackButton } from '../hooks/useBackButton';
+import { useBackButton } from '../hooks/useBackButton.js';
 
 interface AccessibleModalProps {
   isOpen: boolean;
@@ -16,6 +16,7 @@ interface AccessibleModalProps {
   contentClassName?: string;
   children: React.ReactNode;
   showCloseButton?: boolean;
+  initialFocus?: 'first-field' | 'container' | 'title';
 }
 
 const FOCUSABLE_SELECTOR =
@@ -40,16 +41,43 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   contentClassName = 'bg-themeCardBg rounded-2xl max-w-lg w-full shadow-2xl border border-themeText/15 relative',
   children,
   showCloseButton = true,
+  initialFocus = 'first-field',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const initialFocusRef = useRef(initialFocus);
+  const titleIdRef = useRef(titleId);
+
+  initialFocusRef.current = initialFocus;
+  titleIdRef.current = titleId;
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   useBackButton(isOpen, onClose);
+
+  // Sync visual viewport height to --modal-vvh so modals stay above mobile soft keyboards
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const root = containerRef.current;
+    if (!root) return;
+
+    const syncViewportHeight = () => {
+      if (containerRef.current) {
+        containerRef.current.style.setProperty('--modal-vvh', `${vv.height}px`);
+      }
+    };
+
+    syncViewportHeight();
+    vv.addEventListener('resize', syncViewportHeight);
+    return () => {
+      vv.removeEventListener('resize', syncViewportHeight);
+      root.style.removeProperty('--modal-vvh');
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -71,6 +99,28 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
       if (root.contains(document.activeElement) && document.activeElement !== root) {
         return;
       }
+
+      const focusMode = initialFocusRef.current;
+      if (focusMode === 'title') {
+        const currentTitleId = titleIdRef.current;
+        const titleEl = currentTitleId
+          ? Array.from(root.querySelectorAll<HTMLElement>('[id]')).find(
+              (el) => el.id === currentTitleId && isFocusableNotInert(el)
+            )
+          : null;
+        if (titleEl) {
+          titleEl.focus({ preventScroll: true });
+        } else {
+          root.focus({ preventScroll: true });
+        }
+        return;
+      }
+
+      if (focusMode === 'container') {
+        root.focus({ preventScroll: true });
+        return;
+      }
+
       const preferredTarget =
         Array.from(
           root.querySelectorAll<HTMLElement>('[autofocus], [data-autofocus="true"]')

@@ -168,3 +168,23 @@ input[type=range]::-moz-range-track {
   }
 }
 
+/* Horizontal dish-modal pager touch isolation */
+[data-pager-viewport],
+[data-pager-viewport] * {
+  touch-action: pan-y;
+}
+
+[data-pager-viewport] {
+  overscroll-behavior-x: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+[data-pager-viewport] textarea,
+[data-pager-viewport] input {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+

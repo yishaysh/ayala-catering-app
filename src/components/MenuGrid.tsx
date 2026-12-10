@@ -21,7 +21,11 @@ import {
 import { DIETARY_DISCLAIMER, DIETARY_TAG_OPTIONS } from '../../shared/config';
 import { AccessibleModal } from './AccessibleModal';
 import { DishModalPage, hasHebrewChars, isNonFoodExtra } from './DishModalPage';
-import { getCategoryNavList, usePagerSwipe } from '../hooks/usePagerSwipe';
+import {
+  getAllDishesNavList,
+  PagerSwipeDebugEvent,
+  usePagerSwipe,
+} from '../hooks/usePagerSwipe';
 import { api } from '../lib/api';
 
 interface MenuGridProps {
@@ -68,6 +72,13 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
   const [selectedMods, setSelectedMods] = useState<string[]>([]);
   const [isZoomed, setIsZoomed] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const isSwipeDebug = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('debugswipe') === '1',
+    []
+  );
+  const [debugSwipeInfo, setDebugSwipeInfo] = useState<PagerSwipeDebugEvent | null>(null);
 
   const activeScrollRef = useRef<HTMLDivElement>(null);
   const activeTitleRef = useRef<HTMLHeadingElement>(null);
@@ -126,7 +137,15 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
     currentIndex,
     prevItem,
     nextItem,
-  } = useMemo(() => getCategoryNavList(groupedItems, itemToAdd), [groupedItems, itemToAdd]);
+  } = useMemo(
+    () => getAllDishesNavList(groupedItems, CATEGORY_ORDER, itemToAdd),
+    [groupedItems, itemToAdd]
+  );
+
+  const getCategoryLabel = useCallback(
+    (cat: Category): string => (t.categories as Record<string, string>)[cat] || cat,
+    [t]
+  );
 
   const hasPrev = Boolean(prevItem);
   const hasNext = Boolean(nextItem);
@@ -201,6 +220,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
     hasPrev,
     hasNext,
     onNavigate: handleNavigateDish,
+    onDebugEvent: isSwipeDebug ? setDebugSwipeInfo : undefined,
   });
 
   // Keyboard ArrowLeft / ArrowRight dish navigation when modal is open and zoom is closed
@@ -333,13 +353,15 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
         alt={localName}
         loading={large ? 'eager' : 'lazy'}
         decoding="async"
+        draggable={false}
+        style={{ WebkitTouchCallout: 'none', WebkitUserDrag: 'none' } as React.CSSProperties}
         onError={() =>
           setFailedImages((prev) => ({
             ...prev,
             [item.id]: true,
           }))
         }
-        className={`w-full h-full object-cover ${large ? '' : 'transition-transform duration-500 group-hover:scale-105'
+        className={`w-full h-full object-cover select-none ${large ? '' : 'transition-transform duration-500 group-hover:scale-105'
           }`}
       />
     );
@@ -611,10 +633,11 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
         isOpen={Boolean(itemToAdd)}
         onClose={closeDishModal}
         titleId="dish-modal-title"
+        initialFocus="title"
         ariaLabel={itemToAdd ? getLocalizedItem(itemToAdd, language).name : 'Dish details'}
         closeLabel={isHe ? 'סגור חלון מנה' : 'Close dish details'}
         dir={isHe ? 'rtl' : 'ltr'}
-        contentClassName="bg-themeBg text-themeText w-full md:max-w-lg max-h-[88vh] rounded-2xl md:rounded-3xl flex flex-col shadow-2xl overflow-hidden border border-themeText/15 relative"
+        contentClassName="bg-themeBg text-themeText w-full md:max-w-lg max-h-[min(88dvh,calc(var(--modal-vvh,100dvh)*0.88))] rounded-2xl md:rounded-3xl flex flex-col shadow-2xl overflow-hidden border border-themeText/15 relative"
       >
         {itemToAdd && (() => {
           const leftSlotItem = isHe ? nextItem : prevItem;
@@ -663,6 +686,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                   getUnitName={getUnitName}
                   t={t}
                   positionLabel={getNeighborPositionLabel(slotItem)}
+                  categoryLabel={getCategoryLabel(slotItem.category)}
                 />
               </div>
             );
@@ -674,10 +698,20 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                 {liveAnnouncement}
               </div>
 
+              {isSwipeDebug && debugSwipeInfo && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-3 start-3 z-30 bg-black/80 text-emerald-300 font-mono text-[10px] px-2 py-1 rounded"
+                >
+                  {`${debugSwipeInfo.event} | axis:${debugSwipeInfo.axis} | dx:${Math.round(debugSwipeInfo.dx)} dy:${Math.round(debugSwipeInfo.dy)}`}
+                </div>
+              )}
+
               {navItems.length > 1 && !isZoomed && (
                 <>
                   <button
                     type="button"
+                    data-no-swipe="true"
                     onClick={() => triggerSlide('prev')}
                     disabled={!hasPrev || isAnimating}
                     aria-label={isHe ? 'המנה הקודמת' : 'Previous dish'}
@@ -696,6 +730,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
 
                   <button
                     type="button"
+                    data-no-swipe="true"
                     onClick={() => triggerSlide('next')}
                     disabled={!hasNext || isAnimating}
                     aria-label={isHe ? 'המנה הבאה' : 'Next dish'}
@@ -716,8 +751,9 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
 
               <div
                 ref={viewportRef}
+                data-pager-viewport=""
                 className="relative flex flex-col flex-auto min-h-0 w-full overflow-hidden"
-                style={{ touchAction: 'pan-y' }}
+                style={{ touchAction: 'pan-y', overscrollBehaviorX: 'none' }}
                 {...pointerHandlers}
               >
                 <div
@@ -745,6 +781,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
                       getUnitName={getUnitName}
                       t={t}
                       positionLabel={activePositionLabel}
+                      categoryLabel={getCategoryLabel(itemToAdd.category)}
                       scrollContainerRef={activeScrollRef}
                       titleRef={activeTitleRef}
                       onZoom={() => setIsZoomed(true)}

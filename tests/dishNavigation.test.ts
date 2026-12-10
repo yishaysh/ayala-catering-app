@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import {
   applyEdgeResistance,
+  decideAxisLock,
   decideSwipeCommit,
-  getCategoryNavList,
+  getAllDishesNavList,
   getSwipeDirectionSign,
 } from '../src/hooks/usePagerSwipe.js';
 import {
@@ -14,6 +15,7 @@ import {
   resetBackButtonStackForTest,
   useBackButton,
 } from '../src/hooks/useBackButton.js';
+import { AccessibleModal } from '../src/components/AccessibleModal.js';
 import type { Category, MenuItem } from '../shared/types.js';
 
 function makeDish(overrides: Partial<MenuItem> & { id: string; category: Category }): MenuItem {
@@ -173,6 +175,28 @@ const StackedHarness: React.FC<StackedHarnessProps> = ({
   useBackButton(zoomOpen, onCloseZoom);
   return null;
 };
+
+describe('decideAxisLock', () => {
+  it('locks horizontal for pure horizontal drags', () => {
+    expect(decideAxisLock(10, 2)).toBe('horizontal');
+    expect(decideAxisLock(-10, 3)).toBe('horizontal');
+  });
+
+  it('locks horizontal for diagonal thumb arcs', () => {
+    expect(decideAxisLock(10, 11)).toBe('horizontal');
+    expect(decideAxisLock(-12, 12)).toBe('horizontal');
+  });
+
+  it('locks vertical for mostly vertical drags', () => {
+    expect(decideAxisLock(4, 14)).toBe('vertical');
+    expect(decideAxisLock(8, 15)).toBe('vertical');
+  });
+
+  it('stays undecided for small movements', () => {
+    expect(decideAxisLock(3, 4)).toBe('undecided');
+    expect(decideAxisLock(5, 8)).toBe('undecided');
+  });
+});
 
 describe('getSwipeDirectionSign', () => {
   it('returns 1 for RTL and -1 for LTR', () => {
@@ -367,51 +391,73 @@ describe('decideSwipeCommit', () => {
   });
 });
 
-describe('getCategoryNavList', () => {
+describe('getAllDishesNavList', () => {
   const salad1 = makeDish({ id: 's1', category: 'Salads' });
   const saladOut = makeDish({ id: 's-out', category: 'Salads', availability_status: false });
   const salad2 = makeDish({ id: 's2', category: 'Salads' });
-  const salad3 = makeDish({ id: 's3', category: 'Salads' });
-  const soloDip = makeDish({ id: 'd1', category: 'Dips' });
+  const pastry1 = makeDish({ id: 'p1', category: 'Pastries' });
+  const dessert1 = makeDish({ id: 'ds1', category: 'Desserts' });
+  const dessert2 = makeDish({ id: 'ds2', category: 'Desserts' });
   const filteredOutSalad = makeDish({ id: 's-filtered', category: 'Salads' });
 
+  const categoryOrder: Category[] = ['Salads', 'Dips', 'Pastries', 'Desserts'];
   const grouped: Partial<Record<Category, MenuItem[]>> = {
-    Salads: [salad1, saladOut, salad2, salad3],
-    Dips: [soloDip],
+    Salads: [salad1, saladOut, salad2],
+    Dips: [],
+    Pastries: [pastry1],
+    Desserts: [dessert1, dessert2],
   };
 
-  it('returns available category items in grid order, skipping availability_status === false', () => {
-    const result = getCategoryNavList(grouped, salad2);
-    expect(result.items.map((i) => i.id)).toEqual(['s1', 's2', 's3']);
-    expect(result.currentIndex).toBe(1);
-    expect(result.prevItem?.id).toBe('s1');
-    expect(result.nextItem?.id).toBe('s3');
-  });
-
-  it('handles first item with prevItem null and nextItem second', () => {
-    const result = getCategoryNavList(grouped, salad1);
-    expect(result.currentIndex).toBe(0);
-    expect(result.prevItem).toBeNull();
-    expect(result.nextItem?.id).toBe('s2');
-  });
-
-  it('handles last item with nextItem null', () => {
-    const result = getCategoryNavList(grouped, salad3);
+  it('flattens available dishes across multiple categories in order, skipping empty categories and unavailable dishes', () => {
+    const result = getAllDishesNavList(grouped, categoryOrder, pastry1);
+    expect(result.items.map((i) => i.id)).toEqual(['s1', 's2', 'p1', 'ds1', 'ds2']);
     expect(result.currentIndex).toBe(2);
     expect(result.prevItem?.id).toBe('s2');
-    expect(result.nextItem).toBeNull();
+    expect(result.nextItem?.id).toBe('ds1');
   });
 
-  it('handles single-item category with both neighbors null', () => {
-    const result = getCategoryNavList(grouped, soloDip);
-    expect(result.items.map((i) => i.id)).toEqual(['d1']);
+  it('crosses category boundaries forward and backward, skipping empty categories in between', () => {
+    const atEndOfSalads = getAllDishesNavList(grouped, categoryOrder, salad2);
+    expect(atEndOfSalads.currentIndex).toBe(1);
+    expect(atEndOfSalads.prevItem?.id).toBe('s1');
+    expect(atEndOfSalads.nextItem?.id).toBe('p1');
+
+    const atStartOfPastries = getAllDishesNavList(grouped, categoryOrder, pastry1);
+    expect(atStartOfPastries.prevItem?.id).toBe('s2');
+    expect(atStartOfPastries.nextItem?.id).toBe('ds1');
+
+    const atStartOfDesserts = getAllDishesNavList(grouped, categoryOrder, dessert1);
+    expect(atStartOfDesserts.prevItem?.id).toBe('p1');
+    expect(atStartOfDesserts.nextItem?.id).toBe('ds2');
+  });
+
+  it('handles very first dish with prevItem null and very last dish with nextItem null', () => {
+    const first = getAllDishesNavList(grouped, categoryOrder, salad1);
+    expect(first.currentIndex).toBe(0);
+    expect(first.prevItem).toBeNull();
+    expect(first.nextItem?.id).toBe('s2');
+
+    const last = getAllDishesNavList(grouped, categoryOrder, dessert2);
+    expect(last.currentIndex).toBe(4);
+    expect(last.prevItem?.id).toBe('ds1');
+    expect(last.nextItem).toBeNull();
+  });
+
+  it('handles single-dish total with both neighbors null', () => {
+    const soloGrouped: Partial<Record<Category, MenuItem[]>> = {
+      Salads: [saladOut],
+      Dips: [],
+      Pastries: [pastry1],
+    };
+    const result = getAllDishesNavList(soloGrouped, categoryOrder, pastry1);
+    expect(result.items.map((i) => i.id)).toEqual(['p1']);
     expect(result.currentIndex).toBe(0);
     expect(result.prevItem).toBeNull();
     expect(result.nextItem).toBeNull();
   });
 
-  it('handles missing item (filtered out while open) safely', () => {
-    const result = getCategoryNavList(grouped, filteredOutSalad);
+  it('handles missing or filtered-out current item safely', () => {
+    const result = getAllDishesNavList(grouped, categoryOrder, filteredOutSalad);
     expect(result.currentIndex).toBe(-1);
     expect(result.prevItem).toBeNull();
     expect(result.nextItem).toBeNull();
@@ -637,5 +683,72 @@ describe('useBackButton history stack', () => {
     expect(window.history.length).toBe(initialLength);
     expect(getBackButtonStackSize()).toBe(0);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('AccessibleModal initialFocus', () => {
+  let mockHistory: MockHistoryController;
+
+  beforeEach(() => {
+    resetBackButtonStackForTest();
+    mockHistory = installMockHistory();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetBackButtonStackForTest();
+    mockHistory.restore();
+  });
+
+  it('focuses the title heading instead of textarea when initialFocus="title"', async () => {
+    render(
+      React.createElement(AccessibleModal, {
+        isOpen: true,
+        onClose: vi.fn(),
+        titleId: 'test-dish-title',
+        initialFocus: 'title',
+        children: React.createElement(
+          React.Fragment,
+          null,
+          React.createElement('h3', { id: 'test-dish-title', tabIndex: -1 }, 'Dish'),
+          React.createElement('textarea', { id: 'test-notes' })
+        ),
+      })
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    const titleEl = document.getElementById('test-dish-title');
+    const textareaEl = document.getElementById('test-notes');
+    expect(titleEl).not.toBeNull();
+    expect(textareaEl).not.toBeNull();
+    expect(document.activeElement).toBe(titleEl);
+    expect(document.activeElement).not.toBe(textareaEl);
+  });
+
+  it('focuses the first form field (textarea) by default when initialFocus is omitted', async () => {
+    render(
+      React.createElement(AccessibleModal, {
+        isOpen: true,
+        onClose: vi.fn(),
+        titleId: 'test-dish-title',
+        children: React.createElement(
+          React.Fragment,
+          null,
+          React.createElement('h3', { id: 'test-dish-title', tabIndex: -1 }, 'Dish'),
+          React.createElement('textarea', { id: 'test-notes' })
+        ),
+      })
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    const textareaEl = document.getElementById('test-notes');
+    expect(textareaEl).not.toBeNull();
+    expect(document.activeElement).toBe(textareaEl);
   });
 });

@@ -1,6 +1,6 @@
 // Presentational dish modal body shared by both the active dish page and inert neighbor previews.
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Check, Info, Maximize2, Minus, Plus } from 'lucide-react';
 import { MenuItem } from '../types';
 import { getLocalizedItem, Translations } from '../store';
@@ -29,6 +29,7 @@ export interface DishModalPageProps {
   getUnitName: (type: string) => string;
   t: Translations;
   positionLabel?: string;
+  categoryLabel?: string;
   scrollContainerRef?: React.RefObject<HTMLDivElement>;
   titleRef?: React.RefObject<HTMLHeadingElement>;
   onZoom?: () => void;
@@ -53,6 +54,7 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
   getUnitName,
   t,
   positionLabel,
+  categoryLabel,
   scrollContainerRef,
   titleRef,
   onZoom,
@@ -62,6 +64,30 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
   onConfirm,
 }) => {
   const localItem = getLocalizedItem(item, language);
+  const notesScrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (notesScrollTimerRef.current !== null) {
+        window.clearTimeout(notesScrollTimerRef.current);
+        notesScrollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleNotesFocus = (e: React.FocusEvent<HTMLTextAreaElement>) => {
+    if (isPreview) return;
+    const el = e.currentTarget;
+    if (notesScrollTimerRef.current !== null) {
+      window.clearTimeout(notesScrollTimerRef.current);
+    }
+    notesScrollTimerRef.current = window.setTimeout(() => {
+      notesScrollTimerRef.current = null;
+      if (el.isConnected) {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    }, 250);
+  };
 
   return (
     <div
@@ -86,6 +112,7 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
         {!isPreview && hasValidImage && onZoom && (
           <button
             type="button"
+            data-no-swipe="true"
             onClick={onZoom}
             aria-label={isHe ? 'הגדלת תמונה' : 'Zoom image'}
             className="absolute bottom-3 end-3 text-white bg-black/60 hover:bg-black/80 p-2 rounded-full z-20 transition-colors"
@@ -110,6 +137,14 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
             >
               {localItem.name}
             </h3>
+            {categoryLabel && (
+              <span
+                dir={!isHe && hasHebrewChars(categoryLabel) ? 'rtl' : undefined}
+                className="block mt-0.5 text-[11px] md:text-xs font-medium text-white/80 drop-shadow"
+              >
+                {categoryLabel}
+              </span>
+            )}
             {ecommerceMode && (
               <div className="flex items-center gap-2 mt-1">
                 <span className="text-sm font-bold text-amber-300">₪{item.price}</span>
@@ -123,6 +158,7 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
       {/* Scrollable customization body */}
       <div
         ref={isPreview ? undefined : scrollContainerRef}
+        style={{ overscrollBehaviorX: 'none' }}
         className="flex-auto min-h-0 overflow-y-auto p-4 space-y-4 text-start"
       >
         <div className="bg-themeCardBg p-3.5 rounded-xl border border-themeText/10 shadow-sm">
@@ -222,6 +258,7 @@ export const DishModalPage: React.FC<DishModalPageProps> = ({
             tabIndex={isPreview ? -1 : undefined}
             readOnly={isPreview}
             value={notes}
+            onFocus={isPreview ? undefined : handleNotesFocus}
             onChange={isPreview ? undefined : (e) => onNotesChange?.(e.target.value)}
             maxLength={300}
             placeholder={
