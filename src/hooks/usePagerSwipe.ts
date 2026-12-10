@@ -1,0 +1,628 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Category, MenuItem } from '../../shared/types.js';
+
+const AXIS_LOCK_THRESHOLD_PX = 8;
+const EDGE_RESISTANCE_FACTOR = 0.35;
+const COMMIT_DISTANCE_RATIO = 0.25;
+const COMMIT_VELOCITY_PX_PER_MS = 0.4;
+const VELOCITY_WINDOW_MS = 100;
+const SETTLE_DURATION_MS = 240;
+const TRIGGER_SLIDE_DURATION_MS = 220;
+const TRANSITION_FALLBACK_BUFFER_MS = 60;
+const SETTLE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const INTERACTIVE_TARGET_SELECTOR =
+  'button, a, input, textarea, select, label, [role="button"], [data-no-swipe="true"]';
+
+/**
+ * Returns the sign mapping horizontal physical drag delta (dx) to logical navigation direction.
+ *
+ * Direction semantics:
+ * - RTL (Hebrew): the menu grid reads right-to-left, so the NEXT dish lives on the LEFT of the
+ *   current page. Dragging the page RIGHT (`dragDelta > 0`) reveals NEXT coming in from the left.
+ *   Dragging LEFT (`dragDelta < 0`) reveals PREVIOUS coming in from the right.
+ * - LTR (English): the NEXT dish lives on the RIGHT. Dragging LEFT (`dragDelta < 0`) reveals NEXT
+ *   coming in from the right; dragging RIGHT (`dragDelta > 0`) reveals PREVIOUS from the left.
+ *
+ * Physical 3-slot track (`dir="ltr"` on the track element, each slot `w-full shrink-0`):
+ * - RTL slot order: `[Next, Current, Prev]`
+ * - LTR slot order: `[Prev, Current, Next]`
+ * - Resting offset in BOTH languages is `baseOffset = -pageWidth` (`-100%`), centering slot 1 (`Current`).
+ * - Target offset for NEXT is `-pageWidth + dirSign * pageWidth` (`0` in RTL -> slot 0 = Next;
+ *   `-2 * pageWidth` in LTR -> slot 2 = Next).
+ * - Target offset for PREV is `-pageWidth - dirSign * pageWidth` (`-2 * pageWidth` in RTL -> slot 2 = Prev;
+ *   `0` in LTR -> slot 0 = Prev).
+ */
+export function getSwipeDirectionSign(isRtl: boolean): 1 | -1 {
+  return isRtl ? 1 : -1;
+}
+
+/**
+ * Applies rubber-band edge resistance (0.35x) when dragging past the first or last item
+ * where no adjacent item exists in the drag direction.
+ */
+export function applyEdgeResistance(
+  dragDelta: number,
+  isRtl: boolean,
+  hasPrev: boolean,
+  hasNext: boolean
+): number {
+  const logicalDelta = dragDelta * getSwipeDirectionSign(isRtl);
+  if ((logicalDelta > 0 && !hasNext) || (logicalDelta < 0 && !hasPrev)) {
+    return dragDelta * EDGE_RESISTANCE_FACTOR;
+  }
+  return dragDelta;
+}
+
+export interface DecideSwipeCommitParams {
+  dragDelta: number;
+  pageWidth: number;
+  velocityPxPerMs: number;
+  isRtl: boolean;
+  hasPrev: boolean;
+  hasNext: boolean;
+}
+
+/**
+ * Decides whether a completed horizontal drag should commit to the next item,
+ * commit to the previous item, or spring back to the current item.
+ */
+export function decideSwipeCommit(params: DecideSwipeCommitParams): 'next' | 'prev' | 'stay' {
+  const { dragDelta, pageWidth, velocityPxPerMs, isRtl, hasPrev, hasNext } = params;
+  const dirSign = getSwipeDirectionSign(isRtl);
+  const logicalDelta = dragDelta * dirSign;
+  const logicalVelocity = velocityPxPerMs * dirSign;
+  const distanceThreshold = pageWidth > 0 ? pageWidth * COMMIT_DISTANCE_RATIO : Number.POSITIVE_INFINITY;
+
+  if (logicalDelta > 0 || (logicalDelta === 0 && logicalVelocity > 0)) {
+    if (hasNext && (logicalDelta > distanceThreshold || logicalVelocity > COMMIT_VELOCITY_PX_PER_MS)) {
+      return 'next';
+    }
+    return 'stay';
+  }
+
+  if (logicalDelta < 0 || (logicalDelta === 0 && logicalVelocity < 0)) {
+    if (hasPrev && (-logicalDelta > distanceThreshold || -logicalVelocity > COMMIT_VELOCITY_PX_PER_MS)) {
+      return 'prev';
+    }
+    return 'stay';
+  }
+
+  return 'stay';
+}
+
+export interface CategoryNavListResult {
+  items: MenuItem[];
+  currentIndex: number;
+  prevItem: MenuItem | null;
+  nextItem: MenuItem | null;
+}
+
+/**
+ * Computes the navigable list of available dishes within the current item's category,
+ * preserving the exact display order from the grouped grid.
+ */
+export function getCategoryNavList(
+  groupedItems: Partial<Record<Category, MenuItem[]>>,
+  currentItem: MenuItem | null
+): CategoryNavListResult {
+  if (!currentItem) {
+    return { items: [], currentIndex: -1, prevItem: null, nextItem: null };
+  }
+
+  const categoryItems = groupedItems[currentItem.category] ?? [];
+  const items = categoryItems.filter((item) => item.availability_status !== false);
+  const currentIndex = items.findIndex((item) => item.id === currentItem.id);
+
+  if (currentIndex === -1 || items.length <= 1) {
+    return { items, currentIndex, prevItem: null, nextItem: null };
+  }
+
+  return {
+    items,
+    currentIndex,
+    prevItem: currentIndex > 0 ? items[currentIndex - 1] : null,
+    nextItem: currentIndex < items.length - 1 ? items[currentIndex + 1] : null,
+  };
+}
+
+export interface UsePagerSwipeOptions {
+  enabled: boolean;
+  isRtl: boolean;
+  hasPrev: boolean;
+  hasNext: boolean;
+  onNavigate: (direction: 'prev' | 'next') => void;
+}
+
+export interface UsePagerSwipeResult {
+  viewportRef: React.RefObject<HTMLDivElement>;
+  trackRef: React.RefObject<HTMLDivElement>;
+  isAnimating: boolean;
+  triggerSlide: (direction: 'prev' | 'next') => void;
+  pointerHandlers: {
+    onPointerDown: React.PointerEventHandler<HTMLDivElement>;
+    onPointerMove: React.PointerEventHandler<HTMLDivElement>;
+    onPointerUp: React.PointerEventHandler<HTMLDivElement>;
+    onPointerCancel: React.PointerEventHandler<HTMLDivElement>;
+    onLostPointerCapture: React.PointerEventHandler<HTMLDivElement>;
+  };
+}
+
+interface PointerSample {
+  x: number;
+  t: number;
+}
+
+interface DragState {
+  active: boolean;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  axis: 'undecided' | 'horizontal' | 'vertical';
+  pageWidth: number;
+  samples: PointerSample[];
+  capturedElement: HTMLDivElement | null;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function computeVelocityPxPerMs(samples: PointerSample[]): number {
+  if (samples.length < 2) {
+    return 0;
+  }
+  const oldest = samples[0];
+  const newest = samples[samples.length - 1];
+  const dt = newest.t - oldest.t;
+  if (dt <= 0) {
+    return 0;
+  }
+  return (newest.x - oldest.x) / dt;
+}
+
+function resetTrackToCenter(track: HTMLDivElement | null): void {
+  if (!track) return;
+  track.style.transition = 'none';
+  track.style.transform = 'translate3d(-100%, 0, 0)';
+  track.style.willChange = '';
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) {
+    return false;
+  }
+  return target.closest(INTERACTIVE_TARGET_SELECTOR) !== null;
+}
+
+/**
+ * GPU-accelerated horizontal swipe pager hook for a 3-slot carousel track (`dir="ltr"`).
+ * Uses direct DOM transform writes via requestAnimationFrame during drag for zero per-frame React renders.
+ */
+export function usePagerSwipe(options: UsePagerSwipeOptions): UsePagerSwipeResult {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [isAnimating, setIsAnimating] = useState(false);
+
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  const isAnimatingRef = useRef(false);
+  const needsTrackResetRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingTransformPxRef = useRef<number | null>(null);
+  const cleanupSettleRef = useRef<(() => void) | null>(null);
+
+  const dragRef = useRef<DragState>({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    axis: 'undecided',
+    pageWidth: 0,
+    samples: [],
+    capturedElement: null,
+  });
+
+  const cancelPendingRaf = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    pendingTransformPxRef.current = null;
+  }, []);
+
+  const releaseCaptureIfHeld = useCallback(() => {
+    const drag = dragRef.current;
+    if (drag.capturedElement) {
+      try {
+        if (drag.capturedElement.hasPointerCapture(drag.pointerId)) {
+          drag.capturedElement.releasePointerCapture(drag.pointerId);
+        }
+      } catch {
+        // Ignore capture release errors on detached or synthetic pointer targets.
+      }
+      drag.capturedElement = null;
+    }
+  }, []);
+
+  const clearDragState = useCallback(() => {
+    releaseCaptureIfHeld();
+    dragRef.current.active = false;
+    dragRef.current.pointerId = -1;
+    dragRef.current.axis = 'undecided';
+    dragRef.current.samples = [];
+  }, [releaseCaptureIfHeld]);
+
+  // Keep the track centered at -100% on initial mount.
+  useLayoutEffect(() => {
+    resetTrackToCenter(trackRef.current);
+  }, []);
+
+  // Synchronously snap the track back to -100% in the same commit as onNavigate so there is no flicker.
+  useLayoutEffect(() => {
+    if (!needsTrackResetRef.current) return;
+    needsTrackResetRef.current = false;
+    resetTrackToCenter(trackRef.current);
+  }, [isAnimating]);
+
+  const runSettleAnimation = useCallback(
+    (
+      decision: 'next' | 'prev' | 'stay',
+      durationMs: number,
+      pageWidth: number,
+      currentOffsetDeltaPx: number
+    ) => {
+      cancelPendingRaf();
+
+      if (cleanupSettleRef.current) {
+        cleanupSettleRef.current();
+        cleanupSettleRef.current = null;
+      }
+
+      const track = trackRef.current;
+      const effectiveDuration = prefersReducedMotion() ? 0 : durationMs;
+
+      if (!track || effectiveDuration <= 0) {
+        resetTrackToCenter(track);
+        isAnimatingRef.current = false;
+        setIsAnimating(false);
+        if (decision !== 'stay') {
+          optionsRef.current.onNavigate(decision);
+        }
+        return;
+      }
+
+      // Skip transition when springing back from a zero-displacement drag (transitionend would not fire).
+      if (decision === 'stay' && Math.abs(currentOffsetDeltaPx) < 0.5) {
+        resetTrackToCenter(track);
+        isAnimatingRef.current = false;
+        setIsAnimating(false);
+        return;
+      }
+
+      const dirSign = getSwipeDirectionSign(optionsRef.current.isRtl);
+      let targetTransform: string;
+      if (decision === 'next') {
+        const targetPx = -pageWidth + dirSign * pageWidth;
+        targetTransform = `translate3d(${targetPx}px, 0, 0)`;
+      } else if (decision === 'prev') {
+        const targetPx = -pageWidth - dirSign * pageWidth;
+        targetTransform = `translate3d(${targetPx}px, 0, 0)`;
+      } else {
+        targetTransform = `translate3d(${-pageWidth}px, 0, 0)`;
+      }
+
+      isAnimatingRef.current = true;
+      setIsAnimating(true);
+
+      let finished = false;
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+
+        track.removeEventListener('transitionend', handleTransitionEnd);
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        cleanupSettleRef.current = null;
+
+        isAnimatingRef.current = false;
+        needsTrackResetRef.current = true;
+        if (decision !== 'stay') {
+          optionsRef.current.onNavigate(decision);
+        }
+        setIsAnimating(false);
+      };
+
+      const handleTransitionEnd = (event: TransitionEvent) => {
+        if (event.target === track && event.propertyName === 'transform') {
+          finish();
+        }
+      };
+
+      cleanupSettleRef.current = () => {
+        finished = true;
+        track.removeEventListener('transitionend', handleTransitionEnd);
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+      };
+
+      track.addEventListener('transitionend', handleTransitionEnd);
+      fallbackTimer = setTimeout(finish, effectiveDuration + TRANSITION_FALLBACK_BUFFER_MS);
+
+      track.style.willChange = 'transform';
+      track.style.transition = `transform ${effectiveDuration}ms ${SETTLE_EASING}`;
+      track.style.transform = targetTransform;
+    },
+    [cancelPendingRaf]
+  );
+
+  const abortDrag = useCallback(() => {
+    const drag = dragRef.current;
+    if (!drag.active) return;
+
+    const wasHorizontal = drag.axis === 'horizontal';
+    const pageWidth = drag.pageWidth || viewportRef.current?.clientWidth || 0;
+    const rawDx = drag.lastX - drag.startX;
+    const { isRtl, hasPrev, hasNext } = optionsRef.current;
+    const resistedDx = applyEdgeResistance(rawDx, isRtl, hasPrev, hasNext);
+
+    clearDragState();
+
+    if (wasHorizontal && pageWidth > 0) {
+      runSettleAnimation('stay', SETTLE_DURATION_MS, pageWidth, resistedDx);
+    } else {
+      cancelPendingRaf();
+    }
+  }, [cancelPendingRaf, clearDragState, runSettleAnimation]);
+
+  const triggerSlide = useCallback(
+    (direction: 'prev' | 'next') => {
+      const { enabled, hasPrev, hasNext } = optionsRef.current;
+      if (!enabled || isAnimatingRef.current || dragRef.current.active) {
+        return;
+      }
+      if (direction === 'prev' && !hasPrev) return;
+      if (direction === 'next' && !hasNext) return;
+
+      const track = trackRef.current;
+      const pageWidth = viewportRef.current?.clientWidth ?? 0;
+
+      if (!track || pageWidth <= 0 || prefersReducedMotion()) {
+        resetTrackToCenter(track);
+        optionsRef.current.onNavigate(direction);
+        return;
+      }
+
+      // Establish pixel-exact starting position before transitioning to the target slot.
+      track.style.willChange = 'transform';
+      track.style.transition = 'none';
+      track.style.transform = `translate3d(${-pageWidth}px, 0, 0)`;
+      // Force layout so the browser commits the starting transform before animating.
+      void track.offsetWidth;
+
+      runSettleAnimation(direction, TRIGGER_SLIDE_DURATION_MS, pageWidth, pageWidth);
+    },
+    [runSettleAnimation]
+  );
+
+  const onPointerDown = useCallback<React.PointerEventHandler<HTMLDivElement>>((e) => {
+    if (!optionsRef.current.enabled || isAnimatingRef.current || dragRef.current.active) {
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) {
+      return;
+    }
+    if (isInteractiveTarget(e.target)) {
+      return;
+    }
+
+    const pageWidth = viewportRef.current?.clientWidth ?? 0;
+    if (pageWidth <= 0) {
+      return;
+    }
+
+    const now = e.timeStamp || performance.now();
+    dragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      axis: 'undecided',
+      pageWidth,
+      samples: [{ x: e.clientX, t: now }],
+      capturedElement: null,
+    };
+  }, []);
+
+  const onPointerMove = useCallback<React.PointerEventHandler<HTMLDivElement>>((e) => {
+    const drag = dragRef.current;
+    if (!drag.active || e.pointerId !== drag.pointerId) {
+      return;
+    }
+
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+
+    if (drag.axis === 'vertical') {
+      return;
+    }
+
+    if (drag.axis === 'undecided') {
+      if (Math.hypot(dx, dy) <= AXIS_LOCK_THRESHOLD_PX) {
+        return;
+      }
+
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        drag.axis = 'vertical';
+        drag.active = false;
+        return;
+      }
+
+      drag.axis = 'horizontal';
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.capturedElement = e.currentTarget;
+      } catch {
+        // Ignore pointer capture failures on unsupported or synthetic events.
+      }
+
+      const track = trackRef.current;
+      if (track) {
+        track.style.willChange = 'transform';
+        track.style.transition = 'none';
+      }
+    }
+
+    drag.lastX = e.clientX;
+    const now = e.timeStamp || performance.now();
+    drag.samples.push({ x: e.clientX, t: now });
+    const cutoff = now - VELOCITY_WINDOW_MS;
+    while (drag.samples.length > 1 && drag.samples[0].t < cutoff) {
+      drag.samples.shift();
+    }
+
+    const { isRtl, hasPrev, hasNext } = optionsRef.current;
+    const resistedDx = applyEdgeResistance(dx, isRtl, hasPrev, hasNext);
+    pendingTransformPxRef.current = -drag.pageWidth + resistedDx;
+
+    if (rafIdRef.current === null) {
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        const track = trackRef.current;
+        const offsetPx = pendingTransformPxRef.current;
+        if (track && offsetPx !== null) {
+          track.style.transform = `translate3d(${offsetPx}px, 0, 0)`;
+        }
+      });
+    }
+  }, []);
+
+  const onPointerUp = useCallback<React.PointerEventHandler<HTMLDivElement>>(
+    (e) => {
+      const drag = dragRef.current;
+      if (!drag.active || e.pointerId !== drag.pointerId) {
+        return;
+      }
+
+      const wasHorizontal = drag.axis === 'horizontal';
+      const pageWidth = drag.pageWidth;
+      const rawDx = e.clientX - drag.startX;
+      const now = e.timeStamp || performance.now();
+
+      drag.samples.push({ x: e.clientX, t: now });
+      const cutoff = now - VELOCITY_WINDOW_MS;
+      while (drag.samples.length > 1 && drag.samples[0].t < cutoff) {
+        drag.samples.shift();
+      }
+      const velocityPxPerMs = computeVelocityPxPerMs(drag.samples);
+
+      clearDragState();
+
+      if (!wasHorizontal) {
+        return;
+      }
+
+      const { isRtl, hasPrev, hasNext } = optionsRef.current;
+      const resistedDx = applyEdgeResistance(rawDx, isRtl, hasPrev, hasNext);
+      const decision = decideSwipeCommit({
+        dragDelta: rawDx,
+        pageWidth,
+        velocityPxPerMs,
+        isRtl,
+        hasPrev,
+        hasNext,
+      });
+
+      runSettleAnimation(decision, SETTLE_DURATION_MS, pageWidth, resistedDx);
+    },
+    [clearDragState, runSettleAnimation]
+  );
+
+  const onPointerCancel = useCallback<React.PointerEventHandler<HTMLDivElement>>(
+    (e) => {
+      if (dragRef.current.active && e.pointerId === dragRef.current.pointerId) {
+        abortDrag();
+      }
+    },
+    [abortDrag]
+  );
+
+  const onLostPointerCapture = useCallback<React.PointerEventHandler<HTMLDivElement>>(
+    (e) => {
+      if (dragRef.current.active && e.pointerId === dragRef.current.pointerId) {
+        abortDrag();
+      }
+    },
+    [abortDrag]
+  );
+
+  // Abort active drag if pager becomes disabled.
+  useEffect(() => {
+    if (!options.enabled && dragRef.current.active) {
+      abortDrag();
+    }
+  }, [options.enabled, abortDrag]);
+
+  // Abort active drag cleanly on viewport resize or device orientation change.
+  useEffect(() => {
+    if (!options.enabled) return;
+
+    const handleViewportChange = () => {
+      if (dragRef.current.active) {
+        abortDrag();
+      }
+    };
+
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('orientationchange', handleViewportChange);
+
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('orientationchange', handleViewportChange);
+    };
+  }, [options.enabled, abortDrag]);
+
+  // Clean up any pending animation frames, listeners, or timers on unmount.
+  useEffect(() => {
+    return () => {
+      cancelPendingRaf();
+      if (cleanupSettleRef.current) {
+        cleanupSettleRef.current();
+        cleanupSettleRef.current = null;
+      }
+      clearDragState();
+    };
+  }, [cancelPendingRaf, clearDragState]);
+
+  const pointerHandlers = useMemo(
+    () => ({
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel,
+      onLostPointerCapture,
+    }),
+    [onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture]
+  );
+
+  return {
+    viewportRef,
+    trackRef,
+    isAnimating,
+    triggerSlide,
+    pointerHandlers,
+  };
+}

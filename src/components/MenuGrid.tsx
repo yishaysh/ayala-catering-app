@@ -1,18 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MenuItem, Category } from '../types';
 import { useStore, getSuggestedQuantity, translations, getLocalizedItem } from '../store';
 import {
   Info,
   Star,
-  Check,
-  Minus,
   Plus,
-  Maximize2,
   Search,
   UtensilsCrossed,
   ShieldAlert,
   Filter,
   X,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   isPlaceholderImageUrl,
@@ -21,6 +20,8 @@ import {
 } from '../../shared/media';
 import { DIETARY_DISCLAIMER, DIETARY_TAG_OPTIONS } from '../../shared/config';
 import { AccessibleModal } from './AccessibleModal';
+import { DishModalPage, hasHebrewChars, isNonFoodExtra } from './DishModalPage';
+import { getCategoryNavList, usePagerSwipe } from '../hooks/usePagerSwipe';
 import { api } from '../lib/api';
 
 interface MenuGridProps {
@@ -38,14 +39,6 @@ const CATEGORY_ORDER: Category[] = [
   'Picnic Baskets',
   'Extras',
 ];
-
-const hasHebrewChars = (text?: string): boolean => Boolean(text && /[\u0590-\u05FF]/.test(text));
-
-const isNonFoodExtra = (item: MenuItem): boolean =>
-  item.category === 'Extras' &&
-  /כפות|סכו|מפית|צלחת חד|מזלג|סכין|מגש הגשה|spoon|utensil|napkin|cutlery/i.test(
-    `${item.name} ${item.name_en || ''}`
-  );
 
 const isValidHttpMediaUrl = (url?: string): boolean => {
   if (!url || isPlaceholderImageUrl(url)) return false;
@@ -68,11 +61,16 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
   const [selectedDietary, setSelectedDietary] = useState<string[]>([]);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
-  const [itemToAdd, setItemToAdd] = useState<MenuItem | null>(null);
+  const [openDishId, setOpenDishId] = useState<string | null>(null);
+  const [openDishFallback, setOpenDishFallback] = useState<MenuItem | null>(null);
   const [addQuantity, setAddQuantity] = useState(1);
   const [notes, setNotes] = useState('');
   const [selectedMods, setSelectedMods] = useState<string[]>([]);
   const [isZoomed, setIsZoomed] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+
+  const activeScrollRef = useRef<HTMLDivElement>(null);
+  const activeTitleRef = useRef<HTMLHeadingElement>(null);
 
   // Filter menu items cleanly from explicit metadata + localized search
   const filteredItems = useMemo(() => {
@@ -118,22 +116,152 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
     );
   }, [items]);
 
-  const openAddModal = (item: MenuItem) => {
-    const suggested =
+  const itemToAdd = useMemo(() => {
+    if (!openDishId) return null;
+    return items.find((i) => i.id === openDishId) ?? openDishFallback;
+  }, [items, openDishId, openDishFallback]);
+
+  const {
+    items: navItems,
+    currentIndex,
+    prevItem,
+    nextItem,
+  } = useMemo(() => getCategoryNavList(groupedItems, itemToAdd), [groupedItems, itemToAdd]);
+
+  const hasPrev = Boolean(prevItem);
+  const hasNext = Boolean(nextItem);
+  const canNavigate = Boolean(itemToAdd) && !isZoomed && navItems.length > 1;
+
+  const getDefaultQuantityForItem = useCallback(
+    (item: MenuItem) =>
       totalGuests > 0
         ? getSuggestedQuantity(item, adultCount, childCount, calculationSettings, cart)
-        : 1;
-    setAddQuantity(suggested);
-    setNotes('');
-    setSelectedMods([]);
-    setItemToAdd(item);
-    setIsZoomed(false);
+        : 1,
+    [totalGuests, adultCount, childCount, calculationSettings, cart]
+  );
+
+  const resetDishModalState = useCallback(
+    (item: MenuItem) => {
+      setAddQuantity(getDefaultQuantityForItem(item));
+      setNotes('');
+      setSelectedMods([]);
+      setIsZoomed(false);
+      if (activeScrollRef.current) {
+        activeScrollRef.current.scrollTop = 0;
+      }
+    },
+    [getDefaultQuantityForItem]
+  );
+
+  const openAddModal = (item: MenuItem) => {
+    resetDishModalState(item);
+    setLiveAnnouncement('');
+    setOpenDishId(item.id);
+    setOpenDishFallback(item);
   };
+
+  const closeDishModal = useCallback(() => {
+    setOpenDishId(null);
+    setOpenDishFallback(null);
+    setIsZoomed(false);
+    setLiveAnnouncement('');
+  }, []);
+
+  const handleNavigateDish = useCallback(
+    (direction: 'prev' | 'next') => {
+      const target = direction === 'next' ? nextItem : prevItem;
+      if (!target) return;
+      const targetIdx = navItems.findIndex((i) => i.id === target.id);
+      resetDishModalState(target);
+      setOpenDishId(target.id);
+      setOpenDishFallback(target);
+      const localName = getLocalizedItem(target, language).name;
+      if (targetIdx >= 0 && navItems.length > 1) {
+        setLiveAnnouncement(
+          isHe
+            ? `מציג כעת: ${localName}, ${targetIdx + 1} מתוך ${navItems.length}`
+            : `Now showing: ${localName}, ${targetIdx + 1} of ${navItems.length}`
+        );
+      } else {
+        setLiveAnnouncement(isHe ? `מציג כעת: ${localName}` : `Now showing: ${localName}`);
+      }
+      window.requestAnimationFrame(() => {
+        if (activeScrollRef.current) {
+          activeScrollRef.current.scrollTop = 0;
+        }
+        activeTitleRef.current?.focus({ preventScroll: true });
+      });
+    },
+    [nextItem, prevItem, navItems, resetDishModalState, language, isHe]
+  );
+
+  const { viewportRef, trackRef, isAnimating, triggerSlide, pointerHandlers } = usePagerSwipe({
+    enabled: canNavigate,
+    isRtl: isHe,
+    hasPrev,
+    hasNext,
+    onNavigate: handleNavigateDish,
+  });
+
+  // Keyboard ArrowLeft / ArrowRight dish navigation when modal is open and zoom is closed
+  useEffect(() => {
+    if (!canNavigate) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isAnimating) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl) {
+        const tag = activeEl.tagName;
+        if (
+          tag === 'TEXTAREA' ||
+          tag === 'INPUT' ||
+          tag === 'SELECT' ||
+          activeEl.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if (isHe) {
+        if (e.key === 'ArrowLeft' && hasNext) {
+          e.preventDefault();
+          triggerSlide('next');
+        } else if (e.key === 'ArrowRight' && hasPrev) {
+          e.preventDefault();
+          triggerSlide('prev');
+        }
+      } else {
+        if (e.key === 'ArrowRight' && hasNext) {
+          e.preventDefault();
+          triggerSlide('next');
+        } else if (e.key === 'ArrowLeft' && hasPrev) {
+          e.preventDefault();
+          triggerSlide('prev');
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [canNavigate, isAnimating, isHe, hasPrev, hasNext, triggerSlide]);
+
+  // Prefetch adjacent dish hero images so swiping reveals crisp imagery immediately
+  useEffect(() => {
+    if (!itemToAdd || typeof Image === 'undefined') return;
+    [prevItem, nextItem].forEach((neighbor) => {
+      if (neighbor && isValidHttpMediaUrl(neighbor.image_url) && neighbor.image_url) {
+        const img = new Image();
+        img.src = toCloudinaryOptimizedImageUrl(neighbor.image_url, 960);
+      }
+    });
+  }, [itemToAdd, prevItem, nextItem]);
 
   const handleConfirmAdd = () => {
     if (!itemToAdd) return;
     addToCart(itemToAdd, addQuantity, notes, selectedMods);
-    setItemToAdd(null);
+    closeDishModal();
   };
 
   const toggleMod = (mod: string) => {
@@ -480,178 +608,159 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
 
       {/* Dish Detail & Customization Accessible Modal */}
       <AccessibleModal
-        isOpen={Boolean(itemToAdd) && !isZoomed}
-        onClose={() => setItemToAdd(null)}
+        isOpen={Boolean(itemToAdd)}
+        onClose={closeDishModal}
         titleId="dish-modal-title"
         ariaLabel={itemToAdd ? getLocalizedItem(itemToAdd, language).name : 'Dish details'}
         closeLabel={isHe ? 'סגור חלון מנה' : 'Close dish details'}
         dir={isHe ? 'rtl' : 'ltr'}
         contentClassName="bg-themeBg text-themeText w-full md:max-w-lg max-h-[88vh] rounded-2xl md:rounded-3xl flex flex-col shadow-2xl overflow-hidden border border-themeText/15 relative"
       >
-        {itemToAdd && (
-          <>
-            <div className="relative h-40 md:h-52 bg-themeBg shrink-0 group">
-              {renderDishMedia(itemToAdd, getLocalizedItem(itemToAdd, language).name, true)}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pointer-events-none" />
+        {itemToAdd && (() => {
+          const leftSlotItem = isHe ? nextItem : prevItem;
+          const rightSlotItem = isHe ? prevItem : nextItem;
+          const activePositionLabel =
+            navItems.length > 1 && currentIndex >= 0
+              ? `${currentIndex + 1} / ${navItems.length}`
+              : undefined;
+          const getNeighborPositionLabel = (neighbor: MenuItem | null): string | undefined => {
+            if (!neighbor || navItems.length <= 1 || currentIndex < 0) return undefined;
+            if (neighbor.id === prevItem?.id) return `${currentIndex} / ${navItems.length}`;
+            if (neighbor.id === nextItem?.id) return `${currentIndex + 2} / ${navItems.length}`;
+            return undefined;
+          };
 
-              {isValidHttpMediaUrl(itemToAdd.image_url) && !failedImages[itemToAdd.id] && (
-                <button
-                  type="button"
-                  onClick={() => setIsZoomed(true)}
-                  aria-label={isHe ? 'הגדלת תמונה' : 'Zoom image'}
-                  className="absolute bottom-3 end-3 text-white bg-black/60 hover:bg-black/80 p-2 rounded-full z-20 transition-colors"
-                >
-                  <Maximize2 size={16} />
-                </button>
-              )}
+          const renderSlot = (slotItem: MenuItem | null, slotKey: string) => {
+            if (!slotItem) {
+              return (
+                <div
+                  key={slotKey}
+                  aria-hidden="true"
+                  ref={(el) => {
+                    if (el) el.setAttribute('inert', '');
+                  }}
+                  className="w-full shrink-0"
+                />
+              );
+            }
 
-              <div className="absolute bottom-0 inset-x-0 p-4 z-10 pointer-events-none text-start">
-                <h3
-                  id="dish-modal-title"
-                  dir={
-                    !isHe && hasHebrewChars(getLocalizedItem(itemToAdd, language).name)
-                      ? 'rtl'
-                      : undefined
+            return (
+              <div key={slotKey} className="w-full shrink-0 flex flex-col min-h-0">
+                <DishModalPage
+                  item={slotItem}
+                  language={language}
+                  isHe={isHe}
+                  ecommerceMode={Boolean(appConfig.ecommerce_mode)}
+                  quantity={getDefaultQuantityForItem(slotItem)}
+                  notes=""
+                  selectedMods={[]}
+                  isPreview
+                  hasValidImage={
+                    isValidHttpMediaUrl(slotItem.image_url) && !failedImages[slotItem.id]
                   }
-                  className="text-lg md:text-2xl font-serif font-bold text-white leading-tight drop-shadow"
-                >
-                  {getLocalizedItem(itemToAdd, language).name}
-                </h3>
-                {appConfig.ecommerce_mode && (
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className="text-sm font-bold text-amber-300">
-                      ₪{itemToAdd.price}
-                    </span>
-                    <span className="text-stone-200 text-xs">
-                      / {getUnitName(itemToAdd.unit_type)}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-start">
-              <div className="bg-themeCardBg p-3.5 rounded-xl border border-themeText/10 shadow-sm">
-                <p
-                  dir={
-                    !isHe &&
-                      hasHebrewChars(getLocalizedItem(itemToAdd, language).description)
-                      ? 'rtl'
-                      : undefined
-                  }
-                  className="text-themeText/85 text-xs md:text-sm leading-relaxed"
-                >
-                  {getLocalizedItem(itemToAdd, language).description || t.description}
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between bg-themeCardBg p-3 rounded-xl border border-themeText/10 text-xs md:text-sm">
-                <span className="font-bold flex items-center gap-1.5">
-                  <Info size={16} className="text-themePrimary" />
-                  <span>{isHe ? 'כמות וסועדים' : 'Servings / Capacity'}</span>
-                </span>
-                <span className="font-semibold">
-                  {formatServingLabel(itemToAdd)}
-                  {!isNonFoodExtra(itemToAdd) &&
-                    itemToAdd.is_tray &&
-                    itemToAdd.units_per_tray &&
-                    ` (${itemToAdd.units_per_tray} ${isHe ? 'יחידות במגש' : 'units per tray'
-                    })`}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between bg-themeCardBg p-3 rounded-xl border border-themeText/10">
-                <span className="font-bold text-sm">{t.customizeTitle}</span>
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    aria-label={isHe ? 'הפחת כמות' : 'Decrease quantity'}
-                    onClick={() => setAddQuantity(Math.max(1, addQuantity - 1))}
-                    className="w-8 h-8 rounded-full bg-themeBg border border-themeText/20 grid place-items-center text-themeText"
-                  >
-                    <Minus size={14} />
-                  </button>
-                  <span className="text-base font-bold w-6 text-center">{addQuantity}</span>
-                  <button
-                    type="button"
-                    aria-label={isHe ? 'הגדל כמות' : 'Increase quantity'}
-                    onClick={() => setAddQuantity(Math.min(500, addQuantity + 1))}
-                    className="w-8 h-8 rounded-full bg-themeHeaderBg text-themeHeaderTxt grid place-items-center shadow-sm"
-                  >
-                    <Plus size={14} />
-                  </button>
-                </div>
-              </div>
-
-              {getLocalizedItem(itemToAdd, language).modifications.length > 0 && (
-                <div className="space-y-2">
-                  <span className="block text-xs font-bold text-themeText/75 px-1">
-                    {t.modifications}
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {getLocalizedItem(itemToAdd, language).modifications.map((mod) => {
-                      const selected = selectedMods.includes(mod);
-                      return (
-                        <button
-                          key={mod}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => toggleMod(mod)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1.5 ${selected
-                            ? 'bg-themeHeaderBg text-themeHeaderTxt border-themeHeaderBg'
-                            : 'bg-themeCardBg text-themeText/80 border-themeText/15'
-                            }`}
-                        >
-                          {selected && <Check size={12} />}
-                          <span>{mod}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="dish-item-notes"
-                  className="block text-xs font-bold text-themeText/80 px-1"
-                >
-                  {t.notesPlaceholder}
-                </label>
-                <textarea
-                  id="dish-item-notes"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  maxLength={300}
-                  placeholder={
-                    isHe
-                      ? 'דגשים מיוחדים, אלרגיות (יאושר ישירות מול איילה)...'
-                      : 'Special requests, allergies (confirmed directly with Ayala)...'
-                  }
-                  className="w-full p-3 bg-themeCardBg border border-themeText/20 rounded-xl focus:outline-none focus:border-themePrimary min-h-[76px] text-xs resize-none text-themeText"
+                  renderMedia={(dish, localName) => renderDishMedia(dish, localName, true)}
+                  formatServingLabel={formatServingLabel}
+                  getUnitName={getUnitName}
+                  t={t}
+                  positionLabel={getNeighborPositionLabel(slotItem)}
                 />
               </div>
-            </div>
+            );
+          };
 
-            <div className="bg-themeCardBg border-t border-themeText/15 p-4 flex gap-3 shrink-0">
-              {appConfig.ecommerce_mode && (
-                <div className="flex flex-col justify-center">
-                  <div className="text-[11px] text-themeText/70 font-bold">{t.total}</div>
-                  <div className="text-xl font-bold font-serif text-themeText leading-none">
-                    ₪{itemToAdd.price * addQuantity}
-                  </div>
-                </div>
+          return (
+            <>
+              <div className="sr-only" aria-live="polite" aria-atomic="true">
+                {liveAnnouncement}
+              </div>
+
+              {navItems.length > 1 && !isZoomed && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => triggerSlide('prev')}
+                    disabled={!hasPrev || isAnimating}
+                    aria-label={isHe ? 'המנה הקודמת' : 'Previous dish'}
+                    className={`hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center justify-center absolute top-20 md:top-[6.5rem] -translate-y-1/2 start-3 z-20 w-11 h-11 rounded-full bg-black/55 text-white border border-white/20 shadow-md backdrop-blur-sm transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary ${
+                      hasPrev
+                        ? 'hover:bg-black/75 opacity-100'
+                        : 'opacity-30 pointer-events-none'
+                    }`}
+                  >
+                    {isHe ? (
+                      <ChevronRight size={22} aria-hidden="true" />
+                    ) : (
+                      <ChevronLeft size={22} aria-hidden="true" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => triggerSlide('next')}
+                    disabled={!hasNext || isAnimating}
+                    aria-label={isHe ? 'המנה הבאה' : 'Next dish'}
+                    className={`hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center justify-center absolute top-20 md:top-[6.5rem] -translate-y-1/2 end-3 z-20 w-11 h-11 rounded-full bg-black/55 text-white border border-white/20 shadow-md backdrop-blur-sm transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-themePrimary ${
+                      hasNext
+                        ? 'hover:bg-black/75 opacity-100'
+                        : 'opacity-30 pointer-events-none'
+                    }`}
+                  >
+                    {isHe ? (
+                      <ChevronLeft size={22} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={22} aria-hidden="true" />
+                    )}
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                onClick={handleConfirmAdd}
-                className="flex-1 bg-themeHeaderBg text-themeHeaderTxt font-bold py-3 rounded-xl hover:opacity-95 transition shadow-md flex items-center justify-center text-base"
+
+              <div
+                ref={viewportRef}
+                className="relative flex flex-col flex-auto min-h-0 w-full overflow-hidden"
+                style={{ touchAction: 'pan-y' }}
+                {...pointerHandlers}
               >
-                {t.confirmAdd}
-              </button>
-            </div>
-          </>
-        )}
+                <div
+                  ref={trackRef}
+                  dir="ltr"
+                  className="flex flex-row flex-auto min-h-0 w-full"
+                  style={{ transform: 'translate3d(-100%, 0, 0)' }}
+                >
+                  {renderSlot(leftSlotItem, `left-${leftSlotItem?.id ?? 'empty'}`)}
+
+                  <div className="w-full shrink-0 flex flex-col min-h-0">
+                    <DishModalPage
+                      item={itemToAdd}
+                      language={language}
+                      isHe={isHe}
+                      ecommerceMode={Boolean(appConfig.ecommerce_mode)}
+                      quantity={addQuantity}
+                      notes={notes}
+                      selectedMods={selectedMods}
+                      hasValidImage={
+                        isValidHttpMediaUrl(itemToAdd.image_url) && !failedImages[itemToAdd.id]
+                      }
+                      renderMedia={(dish, localName) => renderDishMedia(dish, localName, true)}
+                      formatServingLabel={formatServingLabel}
+                      getUnitName={getUnitName}
+                      t={t}
+                      positionLabel={activePositionLabel}
+                      scrollContainerRef={activeScrollRef}
+                      titleRef={activeTitleRef}
+                      onZoom={() => setIsZoomed(true)}
+                      onQuantityChange={setAddQuantity}
+                      onToggleMod={toggleMod}
+                      onNotesChange={setNotes}
+                      onConfirm={handleConfirmAdd}
+                    />
+                  </div>
+
+                  {renderSlot(rightSlotItem, `right-${rightSlotItem?.id ?? 'empty'}`)}
+                </div>
+              </div>
+            </>
+          );
+        })()}
       </AccessibleModal>
 
       {/* Portaled Zoom Lightbox */}
@@ -661,7 +770,7 @@ export const MenuGrid: React.FC<MenuGridProps> = ({ items }) => {
         ariaLabel={itemToAdd ? getLocalizedItem(itemToAdd, language).name : 'Zoomed photo'}
         closeLabel={isHe ? 'סגור תמונה מוגדלת' : 'Close zoomed photo'}
         dir={isHe ? 'rtl' : 'ltr'}
-        overlayClassName="bg-stone-950/95 p-3 md:p-8"
+        overlayClassName="z-[1010] bg-stone-950/95 p-3 md:p-8"
         contentClassName="relative max-w-4xl w-full max-h-[90vh] flex items-center justify-center outline-none"
       >
         {itemToAdd && itemToAdd.image_url && (

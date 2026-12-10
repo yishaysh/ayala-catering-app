@@ -21,6 +21,14 @@ interface AccessibleModalProps {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"]), video[controls]';
 
+// Module-level stack for nested/stacked modals (ref-counted scroll lock + top-most key handling)
+const openModalStack: string[] = [];
+let savedBodyOverflow: string | null = null;
+let nextModalInstanceId = 1;
+
+const isFocusableNotInert = (el: HTMLElement): boolean =>
+  !el.closest('[inert]') && !el.closest('[aria-hidden="true"]');
+
 export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   isOpen,
   onClose,
@@ -46,28 +54,39 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
+    const modalId = `accessible-modal-${nextModalInstanceId++}`;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (openModalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openModalStack.push(modalId);
 
     const focusFirst = () => {
+      if (openModalStack[openModalStack.length - 1] !== modalId) return;
       const root = containerRef.current;
       if (!root) return;
       if (root.contains(document.activeElement) && document.activeElement !== root) {
         return;
       }
       const preferredTarget =
-        root.querySelector<HTMLElement>('[autofocus], [data-autofocus="true"]') ||
-        root.querySelector<HTMLElement>(
-          'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])'
-        );
+        Array.from(
+          root.querySelectorAll<HTMLElement>('[autofocus], [data-autofocus="true"]')
+        ).find(isFocusableNotInert) ||
+        Array.from(
+          root.querySelectorAll<HTMLElement>(
+            'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])'
+          )
+        ).find(isFocusableNotInert);
       if (preferredTarget) {
         preferredTarget.focus();
         return;
       }
-      const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        isFocusableNotInert
+      );
       if (focusables.length > 0) {
         focusables[0].focus();
       } else {
@@ -77,6 +96,11 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
     const timer = window.setTimeout(focusFirst, 10);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Only the top-most modal in the stack handles Escape and Tab focus trapping
+      if (openModalStack[openModalStack.length - 1] !== modalId) {
+        return;
+      }
+
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -88,7 +112,9 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
       const root = containerRef.current;
       if (!root) return;
       const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (el) => el.offsetParent !== null || el === document.activeElement
+        (el) =>
+          isFocusableNotInert(el) &&
+          (el.offsetParent !== null || el === document.activeElement)
       );
       if (focusables.length === 0) {
         e.preventDefault();
@@ -113,7 +139,14 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('keydown', handleKeyDown, true);
-      document.body.style.overflow = prevOverflow;
+      const idx = openModalStack.indexOf(modalId);
+      if (idx !== -1) {
+        openModalStack.splice(idx, 1);
+      }
+      if (openModalStack.length === 0 && savedBodyOverflow !== null) {
+        document.body.style.overflow = savedBodyOverflow;
+        savedBodyOverflow = null;
+      }
       if (previousFocusRef.current && document.contains(previousFocusRef.current)) {
         previousFocusRef.current.focus();
       }
@@ -122,9 +155,12 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
 
   if (!isOpen || typeof document === 'undefined') return null;
 
+  const hasCustomZIndex = /(?:^|\s)!?z-/.test(overlayClassName);
+  const overlayZClass = hasCustomZIndex ? '' : 'z-[1000] ';
+
   return createPortal(
     <div
-      className={`fixed inset-0 z-[1000] flex items-center justify-center ${overlayClassName}`}
+      className={`fixed inset-0 ${overlayZClass}flex items-center justify-center ${overlayClassName}`}
       dir={dir}
       onClick={onClose}
       role="presentation"
