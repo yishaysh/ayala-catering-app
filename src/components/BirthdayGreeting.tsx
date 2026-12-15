@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Sparkles, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   hasBirthdayGreetingBeenShown,
   isBirthdayToday,
@@ -13,16 +13,16 @@ export const BIRTHDAY_HEADLINE = '🎉 יום הולדת שמח, איילה! �
 export const BIRTHDAY_SUBLINE = 'מאחלים לך שנה מלאה באהבה, בריאות והצלחה 💐';
 export const BIRTHDAY_AUTO_DISMISS_MS = 10_000;
 
-const CONFETTI_DURATION_MS = 4_200;
-const CONFETTI_FADE_START_MS = 3_000;
-const CONFETTI_PARTICLE_COUNT = 120;
+const CONFETTI_DURATION_MS = 4_600;
+const CONFETTI_FADE_START_MS = 3_200;
+const CONFETTI_PARTICLE_COUNT = 130;
 const CONFETTI_COLORS = [
-  '#d4af37', // Gold
-  '#e11d48', // Rose
-  '#fb7185', // Coral
-  '#f3e5ab', // Champagne
-  '#10b981', // Emerald
-  '#8b5cf6', // Violet
+  '#d4af37', // Antique gold
+  '#e9c97a', // Soft champagne
+  '#e58c9b', // Warm dusty rose
+  '#f4b6c2', // Soft blush
+  '#d97757', // Warm peach coral
+  '#8aa37c', // Botanical sage
 ];
 
 interface ConfettiParticle {
@@ -51,7 +51,7 @@ function createConfettiParticles(viewportWidth: number, viewportHeight: number):
     const shape: ConfettiParticle['shape'] =
       shapeRoll === 0 ? 'circle' : shapeRoll === 1 ? 'ribbon' : 'rect';
 
-    // Split between celebratory top-center burst and soft top-edge shower
+    // Blend a celebratory upper-center burst with a gentle falling shower
     const isBurst = i < CONFETTI_PARTICLE_COUNT * 0.55;
     let x: number;
     let y: number;
@@ -60,9 +60,9 @@ function createConfettiParticles(viewportWidth: number, viewportHeight: number):
 
     if (isBurst) {
       const originX = viewportWidth * (0.25 + Math.random() * 0.5);
-      const originY = viewportHeight * (0.18 + Math.random() * 0.16);
+      const originY = viewportHeight * (0.16 + Math.random() * 0.16);
       const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.9;
-      const speed = 3.2 + Math.random() * 6.4;
+      const speed = 3.0 + Math.random() * 6.0;
       x = originX;
       y = originY;
       vx = Math.cos(angle) * speed;
@@ -70,8 +70,8 @@ function createConfettiParticles(viewportWidth: number, viewportHeight: number):
     } else {
       x = Math.random() * viewportWidth;
       y = -20 - Math.random() * (viewportHeight * 0.35);
-      vx = (Math.random() - 0.5) * 2.2;
-      vy = 1.6 + Math.random() * 2.8;
+      vx = (Math.random() - 0.5) * 2.0;
+      vy = 1.4 + Math.random() * 2.5;
     }
 
     particles.push({
@@ -79,13 +79,13 @@ function createConfettiParticles(viewportWidth: number, viewportHeight: number):
       y,
       vx,
       vy,
-      width: shape === 'ribbon' ? 4 + Math.random() * 3 : 6 + Math.random() * 6,
+      width: shape === 'ribbon' ? 4 + Math.random() * 3 : 6 + Math.random() * 5,
       height: shape === 'ribbon' ? 14 + Math.random() * 8 : 5 + Math.random() * 5,
       color,
       rotation: Math.random() * Math.PI * 2,
-      rotationSpeed: (Math.random() - 0.5) * 0.16,
+      rotationSpeed: (Math.random() - 0.5) * 0.14,
       tiltAngle: Math.random() * Math.PI * 2,
-      tiltSpeed: 0.06 + Math.random() * 0.09,
+      tiltSpeed: 0.05 + Math.random() * 0.08,
       shape,
       swayPhase: Math.random() * Math.PI * 2,
       swayAmplitude: 0.4 + Math.random() * 0.9,
@@ -157,10 +157,10 @@ const ConfettiCanvas: React.FC = () => {
 
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
-        p.vy += 0.14 * dt; // Gravity
-        p.vx *= Math.pow(0.99, dt); // Gentle air drag
+        p.vy += 0.12 * dt; // Gentle gravity
+        p.vx *= Math.pow(0.99, dt); // Soft air drag
         p.vy *= Math.pow(0.992, dt);
-        p.swayPhase += 0.05 * dt;
+        p.swayPhase += 0.045 * dt;
         p.x += (p.vx + Math.sin(p.swayPhase) * p.swayAmplitude) * dt;
         p.y += p.vy * dt;
         p.rotation += p.rotationSpeed * dt;
@@ -211,6 +211,54 @@ const ConfettiCanvas: React.FC = () => {
   );
 };
 
+/** Delicate botanical gold ornament above the greeting headline */
+const BotanicalCrest: React.FC = () => (
+  <svg
+    viewBox="0 0 120 34"
+    fill="none"
+    aria-hidden="true"
+    className="mx-auto mb-5 h-8 w-28 text-[#b99335]"
+  >
+    <path
+      d="M60 4C61.8 11.5 64.5 14.2 72 16C64.5 17.8 61.8 20.5 60 28C58.2 20.5 55.5 17.8 48 16C55.5 14.2 58.2 11.5 60 4Z"
+      fill="currentColor"
+      fillOpacity="0.9"
+    />
+    <path
+      d="M42 16C34 16 25 14 14 17M34 15.5C30.5 11.5 25.5 10.5 22 11.5M30 16.5C27 20.5 22.5 22 18.5 21.5"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+    />
+    <path
+      d="M78 16C86 16 95 14 106 17M86 15.5C89.5 11.5 94.5 10.5 98 11.5M90 16.5C93 20.5 97.5 22 101.5 21.5"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+    />
+    <circle cx="8" cy="17" r="1.5" fill="currentColor" fillOpacity="0.65" />
+    <circle cx="112" cy="17" r="1.5" fill="currentColor" fillOpacity="0.65" />
+  </svg>
+);
+
+/** Subtle corner filigree for stationery-card framing */
+const CornerFlourish: React.FC<{ className?: string }> = ({ className = '' }) => (
+  <svg
+    viewBox="0 0 28 28"
+    fill="none"
+    aria-hidden="true"
+    className={`pointer-events-none h-6 w-6 text-[#c9a347]/55 ${className}`}
+  >
+    <path
+      d="M2 26V8C2 4.686 4.686 2 8 2H26"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+    />
+    <circle cx="7.5" cy="7.5" r="1.4" fill="currentColor" />
+  </svg>
+);
+
 export interface BirthdayGreetingProps {
   authTrigger?: number;
   checkSession?: () => Promise<{ authenticated?: boolean } | null | undefined>;
@@ -227,7 +275,7 @@ export const BirthdayGreeting: React.FC<BirthdayGreetingProps> = ({
 
   const checkSessionRef = useRef(checkSession);
   const nowProviderRef = useRef(nowProvider);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   checkSessionRef.current = checkSession;
   nowProviderRef.current = nowProvider;
@@ -282,9 +330,9 @@ export const BirthdayGreeting: React.FC<BirthdayGreetingProps> = ({
 
     document.addEventListener('keydown', handleKeyDown, true);
 
-    // Move keyboard focus gently to the close button without scrolling or locking body overflow
+    // Move keyboard focus gently to the dialog container without showing a focus ring on the close button
     const focusTimer = window.setTimeout(() => {
-      closeButtonRef.current?.focus({ preventScroll: true });
+      cardRef.current?.focus({ preventScroll: true });
     }, 20);
 
     return () => {
@@ -307,79 +355,98 @@ export const BirthdayGreeting: React.FC<BirthdayGreetingProps> = ({
       dir="rtl"
       onClick={dismiss}
       role="presentation"
-      className={`fixed inset-0 z-[950] flex items-center justify-center p-4 sm:p-6 bg-stone-950/55 backdrop-blur-sm ${overlayMotionClass}`}
+      className={`fixed inset-0 z-[950] flex items-center justify-center p-5 sm:p-8 bg-[#1a1612]/65 backdrop-blur-md ${overlayMotionClass}`}
     >
       {!reducedMotion && <ConfettiCanvas />}
 
       <div
+        ref={cardRef}
+        tabIndex={-1}
         data-testid="birthday-greeting-card"
         role="dialog"
         aria-modal="true"
         aria-labelledby="birthday-greeting-title"
         aria-describedby="birthday-greeting-subtitle"
         onClick={(e) => e.stopPropagation()}
-        className={`relative z-20 w-full max-w-md overflow-hidden rounded-3xl border border-gold-500/45 bg-[#fffdf8] text-stone-900 shadow-[0_24px_70px_-15px_rgba(28,25,23,0.45)] ${cardMotionClass}`}
+        className={`relative z-20 w-full max-w-[500px] overflow-hidden rounded-[28px] bg-gradient-to-b from-[#fffdf8] via-[#fdf7ea] to-[#f8ecd6] text-[#2a231b] outline-none shadow-[0_32px_90px_-20px_rgba(18,14,10,0.65),0_0_0_1px_rgba(212,175,55,0.45)] ${cardMotionClass}`}
       >
-        {/* Top festive accent ribbon */}
+        {/* Warm candlelit ambient glows */}
         <div
           aria-hidden="true"
-          className="h-1.5 w-full bg-gradient-to-l from-gold-500 via-rose-400 to-gold-500"
+          className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-56 w-80 rounded-full bg-[#f5d58c]/35 blur-3xl"
         />
-
-        {/* Soft decorative ambient glow */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 h-44 w-72 rounded-full bg-amber-200/35 blur-3xl"
+          className="pointer-events-none absolute -bottom-24 left-1/2 -translate-x-1/2 h-48 w-72 rounded-full bg-[#e9a8b4]/20 blur-3xl"
         />
 
+        {/* Inner gold-foil stationery frame */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-3 rounded-[20px] border border-[#c9a347]/40"
+        />
+
+        {/* Delicate corner flourishes */}
+        <CornerFlourish className="absolute top-4 right-4 rotate-90" />
+        <CornerFlourish className="absolute bottom-4 right-4 rotate-180" />
+        <CornerFlourish className="absolute bottom-4 left-4 -rotate-90" />
+
+        {/* Subtle, accessible close button */}
         <button
-          ref={closeButtonRef}
           type="button"
           data-testid="birthday-greeting-close"
           onClick={dismiss}
           aria-label="סגירת ברכת יום ההולדת"
-          className="absolute top-4 left-4 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-stone-200/90 bg-white/90 text-stone-600 shadow-sm transition-colors hover:border-gold-500/60 hover:bg-amber-50 hover:text-stone-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-500"
+          className="absolute top-5 left-5 z-30 flex h-8 w-8 items-center justify-center rounded-full text-[#8c7656] transition-colors hover:bg-[#c9a347]/15 hover:text-[#2a231b] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a347]/70"
         >
-          <X size={18} />
+          <X size={18} strokeWidth={1.75} />
         </button>
 
-        <div className="relative px-6 pt-9 pb-7 sm:px-8 sm:pt-10 sm:pb-8 text-center">
-          <div className="mx-auto mb-4 inline-flex items-center justify-center gap-1.5 rounded-full border border-gold-500/35 bg-amber-50/90 px-3.5 py-1 text-xs font-semibold text-amber-900 shadow-sm">
-            <Sparkles size={14} className="text-gold-600 shrink-0" aria-hidden="true" />
-            <span>חגיגה מיוחדת</span>
-          </div>
+        {/* Card content */}
+        <div className="relative px-7 pt-12 pb-11 sm:px-12 sm:pt-14 sm:pb-12 text-center">
+          <BotanicalCrest />
 
           <h2
             id="birthday-greeting-title"
-            className="font-serif text-2xl sm:text-3xl font-bold tracking-tight text-stone-900 leading-snug"
+            className="font-serif text-[1.75rem] sm:text-[2.15rem] font-bold tracking-tight text-[#2a231b] leading-snug text-balance"
           >
             {BIRTHDAY_HEADLINE}
           </h2>
 
+          {/* Ornamental hairline divider */}
           <div
             aria-hidden="true"
-            className="mx-auto my-4 flex items-center justify-center gap-2"
+            className="mx-auto my-6 flex items-center justify-center gap-3"
           >
-            <span className="h-px w-10 bg-gradient-to-l from-gold-500/70 to-transparent" />
-            <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-            <span className="h-px w-10 bg-gradient-to-r from-gold-500/70 to-transparent" />
+            <span className="h-px w-14 bg-gradient-to-l from-[#c9a347]/80 to-transparent" />
+            <span className="h-2 w-2 rotate-45 border border-[#c9a347] bg-[#f4d78b]/50" />
+            <span className="h-px w-14 bg-gradient-to-r from-[#c9a347]/80 to-transparent" />
           </div>
 
           <p
             id="birthday-greeting-subtitle"
-            className="font-sans text-base sm:text-lg text-stone-700 leading-relaxed max-w-sm mx-auto"
+            className="font-sans text-[1.05rem] sm:text-[1.15rem] font-light text-[#4e4235] leading-relaxed text-balance"
           >
             {BIRTHDAY_SUBLINE}
           </p>
 
-          <div className="mt-7">
-            <button
-              type="button"
-              onClick={dismiss}
-              className="inline-flex min-w-[140px] items-center justify-center rounded-full bg-gradient-to-l from-gold-500 to-amber-500 px-7 py-2.5 font-sans text-sm sm:text-base font-bold text-stone-950 shadow-md shadow-gold-500/25 transition-colors hover:from-gold-600 hover:to-amber-600 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-600"
+          {/* Warm minimal heart signature */}
+          <div aria-hidden="true" className="mt-7 flex items-center justify-center">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className="h-5 w-5 text-[#d48b99]/80"
             >
-              תודה!
-            </button>
+              <path
+                d="M12 20.25C12 20.25 4 15.1 4 9.25C4 6.55 6.1 4.5 8.65 4.5C10.15 4.5 11.45 5.25 12 6.4C12.55 5.25 13.85 4.5 15.35 4.5C17.9 4.5 20 6.55 20 9.25C20 15.1 12 20.25 12 20.25Z"
+                fill="currentColor"
+                fillOpacity="0.22"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
         </div>
       </div>
