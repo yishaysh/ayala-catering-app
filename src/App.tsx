@@ -34,6 +34,7 @@ import { AccessibleModal } from './components/AccessibleModal';
 import { Analytics } from '@vercel/analytics/react';
 import { CustomerQuoteView } from './components/CustomerQuoteView';
 import { NotificationBell } from './components/NotificationBell';
+import { BirthdayGreeting } from './components/BirthdayGreeting';
 import { api, ApiError } from './lib/api';
 import { initPwaInstallSupport } from './lib/push';
 
@@ -90,6 +91,7 @@ export default function App() {
   const [adminPassword, setAdminPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [birthdayAuthTrigger, setBirthdayAuthTrigger] = useState(0);
 
   // Pending admin deep-link state (from push notification click or /?admin=1&order=<id>)
   const isAdminRef = useRef<boolean>(false);
@@ -264,6 +266,7 @@ export default function App() {
       await api.loginAdmin(adminPassword);
       setIsAdmin(true);
       isAdminRef.current = true;
+      setBirthdayAuthTrigger((prev) => prev + 1);
       await hydrateAdminMenu();
       setIsLoginOpen(false);
       setAdminPassword('');
@@ -372,6 +375,7 @@ export default function App() {
           token={quoteToken || undefined}
           legacyQuoteId={legacyQuoteId || undefined}
         />
+        <BirthdayGreeting authTrigger={birthdayAuthTrigger} />
       </>
     );
   }
@@ -394,6 +398,7 @@ export default function App() {
             targetOrderId={adminTargetOrderId}
           />
         </React.Suspense>
+        <BirthdayGreeting authTrigger={birthdayAuthTrigger} />
       </>
     );
   }
@@ -1209,6 +1214,7 @@ export default function App() {
         </button>
       )}
 
+      <BirthdayGreeting authTrigger={birthdayAuthTrigger} />
       <Analytics />
     </div>
   );
