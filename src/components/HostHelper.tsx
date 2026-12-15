@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useStore, translations, getLocalizedItem } from '../store';
 import {
   Minus,
@@ -13,6 +14,9 @@ import {
   ShoppingBag,
   ArrowLeftRight,
   Info,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { Category, EventPackage, EventType, MenuItem } from '../types';
 import { validateStrictNonNegativeInt } from '../../shared/validation';
@@ -66,6 +70,9 @@ export const HostHelper: React.FC = () => {
   const [editingPackage, setEditingPackage] = useState<ResolvedPackageDraft | null>(null);
   const [draftItems, setDraftItems] = useState<Array<{ item: MenuItem; quantity: number; note?: string }>>([]);
   const [packageAppliedFeedback, setPackageAppliedFeedback] = useState<string | null>(null);
+  const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
+  const [isSampleMenusOpen, setIsSampleMenusOpen] = useState(false);
+  const [activeSampleIndex, setActiveSampleIndex] = useState(0);
 
   useEffect(() => {
     setAdultStr((prev) => {
@@ -288,10 +295,42 @@ ${recommendations?.sandwiches ? `- Sandwiches: ${recommendations.sandwiches} uni
   }, [menuItems, packages]);
 
   const openPackageEditor = (pkg: ResolvedPackageDraft) => {
+    setIsSampleMenusOpen(false);
     setEditingPackage(pkg);
     setDraftItems(pkg.items.map((x) => ({ ...x })));
     setPackageAppliedFeedback(null);
   };
+
+  useEffect(() => {
+    if (resolvedPackages.length > 0 && activeSampleIndex >= resolvedPackages.length) {
+      setActiveSampleIndex(0);
+    }
+  }, [resolvedPackages.length, activeSampleIndex]);
+
+  useEffect(() => {
+    if (!isSampleMenusOpen || resolvedPackages.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setActiveSampleIndex((prev) =>
+          isHe
+            ? (prev + 1) % resolvedPackages.length
+            : (prev - 1 + resolvedPackages.length) % resolvedPackages.length
+        );
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setActiveSampleIndex((prev) =>
+          isHe
+            ? (prev - 1 + resolvedPackages.length) % resolvedPackages.length
+            : (prev + 1) % resolvedPackages.length
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isSampleMenusOpen, resolvedPackages.length, isHe]);
+
+  const activeSamplePackage = resolvedPackages[activeSampleIndex] || resolvedPackages[0] || null;
 
   const applyDraftPackage = (replace: boolean) => {
     if (!editingPackage || draftItems.length === 0) return;
@@ -324,44 +363,74 @@ ${recommendations?.sandwiches ? `- Sandwiches: ${recommendations.sandwiches} uni
   };
 
   return (
-    <div className="space-y-8 mb-12">
-      {/* Quote-Mode 3-Step Journey Explainer */}
-      {!appConfig.ecommerce_mode && (
-        <section
-          aria-label={isHe ? 'איך עובדת הזמנת הצעת מחיר' : 'How quote requests work'}
-          className="bg-themeCardBg border border-themeText/15 rounded-2xl p-4 md:p-6 shadow-sm text-start"
-        >
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 mb-4">
-            <h2 className="text-base md:text-lg font-serif font-bold text-themeText flex items-center gap-2">
-              <Info size={18} className="text-themePrimary shrink-0" />
-              <span>
-                {isHe
-                  ? 'איך מזמינים הצעת מחיר ב-3 צעדים פשוטים'
-                  : 'How Quote Requests Work in 3 Simple Steps'}
-              </span>
-            </h2>
-            <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-themeHeaderBg text-themeHeaderTxt w-fit">
-              {isHe ? 'בקשת הצעה — ללא חיוב אונליין' : 'Quote Only — No Online Payment'}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {(isHe ? QUOTE_MODE_JOURNEY.stepsHe : QUOTE_MODE_JOURNEY.stepsEn).map((s) => (
-              <div
-                key={s.step}
-                className="bg-themeBg/70 rounded-xl p-3 border border-themeText/10 flex items-start gap-3"
+    <div className="space-y-8 mb-10">
+      {/* Floating Quick-Access Buttons (top-right, matching Accessibility floating control) */}
+      {typeof document !== 'undefined' &&
+        (!appConfig.ecommerce_mode || resolvedPackages.length > 0) &&
+        createPortal(
+          <div
+            className="no-print fixed top-[84px] right-3 md:top-[92px] md:right-6 z-[140] flex flex-col gap-2.5"
+            dir={isHe ? 'rtl' : 'ltr'}
+          >
+            {!appConfig.ecommerce_mode && (
+              <button
+                type="button"
+                data-testid="floating-how-it-works-btn"
+                onClick={() => setIsHowItWorksOpen(true)}
+                aria-expanded={isHowItWorksOpen}
+                aria-label={
+                  isHe
+                    ? 'איך מזמינים הצעת מחיר ב-3 צעדים פשוטים'
+                    : 'How Quote Requests Work in 3 Simple Steps'
+                }
+                title={
+                  isHe
+                    ? 'איך מזמינים הצעת מחיר ב-3 צעדים פשוטים'
+                    : 'How Quote Requests Work in 3 Simple Steps'
+                }
+                className="group relative bg-themeHeaderBg text-themeHeaderTxt hover:opacity-95 hover:scale-105 active:scale-95 transition-all w-12 h-12 md:w-14 md:h-14 rounded-full flex items-center justify-center shadow-lg border-2 border-themePrimary/60"
               >
-                <span className="w-7 h-7 rounded-full bg-themeHeaderBg text-themeHeaderTxt font-bold text-xs flex items-center justify-center shrink-0">
-                  {s.step}
-                </span>
-                <div>
-                  <h3 className="text-xs md:text-sm font-bold text-themeText">{s.title}</h3>
-                  <p className="text-xs text-themeText/75 mt-0.5 leading-relaxed">{s.desc}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                  className="w-6 h-6"
+                >
+                  <path
+                    d="M12 5v9"
+                    stroke="currentColor"
+                    strokeWidth="2.75"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="12" cy="18.25" r="1.65" fill="currentColor" />
+                </svg>
+              </button>
+            )}
+
+            {resolvedPackages.length > 0 && (
+              <button
+                type="button"
+                data-testid="floating-sample-menus-btn"
+                onClick={() => setIsSampleMenusOpen(true)}
+                aria-expanded={isSampleMenusOpen}
+                aria-label={
+                  isHe
+                    ? 'תפריטים לדוגמה לפי גודל אירוע'
+                    : 'Sample Event Menus by Guest Count'
+                }
+                title={
+                  isHe
+                    ? 'תפריטים לדוגמה לפי גודל אירוע'
+                    : 'Sample Event Menus by Guest Count'
+                }
+                className="group relative bg-themeHeaderBg text-themeHeaderTxt hover:opacity-95 hover:scale-105 active:scale-95 transition-all w-12 h-12 md:w-14 md:h-14 rounded-full flex items-center justify-center shadow-lg border-2 border-themePrimary/60"
+              >
+                <BookOpen size={22} aria-hidden="true" />
+              </button>
+            )}
+          </div>,
+          document.body
+        )}
 
       {/* Main Guest Calculator Card */}
       <div id="event-calculator" className="relative bg-themeCardBg text-themeText rounded-3xl shadow-xl border border-themeText/15 w-full overflow-hidden scroll-mt-24">
@@ -666,69 +735,179 @@ ${recommendations?.sandwiches ? `- Sandwiches: ${recommendations.sandwiches} uni
         </div>
       </div>
 
-      {/* P3 Editable Event Packages (Computed from live catalog or owner-configured templates; zero invented prices) */}
-      {resolvedPackages.length > 0 && (
-        <section
-          aria-label={isHe ? 'חבילות ותפריטים לדוגמה' : 'Editable Event Packages'}
-          className="space-y-4 text-start"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 px-1">
-            <div>
-              <h3 className="text-xl md:text-2xl font-serif font-bold text-themeText flex items-center gap-2">
-                <Package size={20} className="text-themePrimary shrink-0" />
-                <span>
-                  {isHe ? 'תפריטים לדוגמה לפי גודל אירוע (ניתנים לעריכה)' : 'Editable Event Layouts by Guest Count'}
-                </span>
-              </h3>
-              <p className="text-xs md:text-sm text-themeText/75 mt-0.5">
+      {/* Quote-Mode 3-Step Journey Modal (triggered by top-right floating "!" button) */}
+      <AccessibleModal
+        isOpen={isHowItWorksOpen && !appConfig.ecommerce_mode}
+        onClose={() => setIsHowItWorksOpen(false)}
+        titleId="how-it-works-modal-title"
+        ariaLabel={
+          isHe
+            ? 'איך מזמינים הצעת מחיר ב-3 צעדים פשוטים'
+            : 'How Quote Requests Work in 3 Simple Steps'
+        }
+        closeLabel={isHe ? 'סגור' : 'Close'}
+        dir={isHe ? 'rtl' : 'ltr'}
+        contentClassName="bg-themeCardBg text-themeText rounded-2xl max-w-xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border border-themeText/15 relative"
+      >
+        <div className="p-5 bg-themeHeaderBg text-themeHeaderTxt shrink-0 pe-12 text-start">
+          <div className="flex items-center gap-2">
+            <Info size={18} className="text-themePrimary shrink-0" />
+            <h3 id="how-it-works-modal-title" className="text-lg md:text-xl font-serif font-bold">
+              {isHe
+                ? 'איך מזמינים הצעת מחיר ב-3 צעדים פשוטים'
+                : 'How Quote Requests Work in 3 Simple Steps'}
+            </h3>
+          </div>
+          <span className="inline-block mt-2 text-xs font-bold px-2.5 py-1 rounded-full bg-themePrimary/20 text-themeHeaderTxt border border-themePrimary/40">
+            {isHe ? 'בקשת הצעה — ללא חיוב אונליין' : 'Quote Only — No Online Payment'}
+          </span>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-3 text-start">
+          {(isHe ? QUOTE_MODE_JOURNEY.stepsHe : QUOTE_MODE_JOURNEY.stepsEn).map((s) => (
+            <div
+              key={s.step}
+              className="bg-themeBg/80 rounded-xl p-4 border border-themeText/10 flex items-start gap-3.5"
+            >
+              <span className="w-8 h-8 rounded-full bg-themeHeaderBg text-themeHeaderTxt font-bold text-sm flex items-center justify-center shrink-0">
+                {s.step}
+              </span>
+              <div>
+                <h4 className="text-sm md:text-base font-bold text-themeText">{s.title}</h4>
+                <p className="text-xs md:text-sm text-themeText/75 mt-1 leading-relaxed">{s.desc}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </AccessibleModal>
+
+      {/* Sample Event Menus Carousel Modal (triggered by top-right floating menus button) */}
+      <AccessibleModal
+        isOpen={isSampleMenusOpen && Boolean(activeSamplePackage)}
+        onClose={() => setIsSampleMenusOpen(false)}
+        titleId="sample-menus-modal-title"
+        ariaLabel={isHe ? 'תפריטים לדוגמה לפי גודל אירוע' : 'Sample Event Menus'}
+        closeLabel={isHe ? 'סגור' : 'Close'}
+        dir={isHe ? 'rtl' : 'ltr'}
+        contentClassName="bg-themeCardBg text-themeText rounded-2xl max-w-lg w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border border-themeText/15 relative"
+      >
+        {activeSamplePackage && (
+          <>
+            <div className="p-5 bg-themeHeaderBg text-themeHeaderTxt shrink-0 pe-12 text-start">
+              <div className="flex items-center gap-2">
+                <Package size={18} className="text-themePrimary shrink-0" />
+                <h3 id="sample-menus-modal-title" className="text-lg md:text-xl font-serif font-bold">
+                  {isHe ? 'תפריטים לדוגמה לפי גודל אירוע' : 'Sample Event Menus'}
+                </h3>
+              </div>
+              <p className="text-xs text-themeHeaderTxt/80 mt-1">
                 {isHe
-                  ? 'בחרו הרכב בסיסי, ערכו מנות וכמויות לפי הטעם, והעבירו לבקשת הצעת מחיר — ללא תמחור אוטומטי מומצא.'
-                  : 'Pick a starter layout, adjust dishes and quantities, and send with your quote request.'}
+                  ? 'דפדפו בין התפריטים, ערכו מנות וכמויות והוסיפו לעגלה'
+                  : 'Browse starter menus, customize dishes and quantities, and add to cart'}
               </p>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {resolvedPackages.map((pkg) => (
-              <div
-                key={pkg.id}
-                className="bg-themeCardBg border border-themeText/15 rounded-2xl p-4 flex flex-col justify-between shadow-sm hover:border-themePrimary/60 transition"
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <h4 className="font-bold text-base text-themeText">
-                      {isHe ? pkg.nameHe : pkg.nameEn}
-                    </h4>
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-themeBg border border-themeText/15 text-themeText/85 shrink-0">
-                      {isHe ? pkg.guestsLabelHe : pkg.guestsLabelEn}
-                    </span>
-                  </div>
-                  <p className="text-xs text-themeText/75 leading-relaxed">
-                    {isHe ? pkg.descriptionHe : pkg.descriptionEn}
-                  </p>
-                  <ul className="space-y-1 pt-1 border-t border-themeText/10 text-xs text-themeText/85">
-                    {pkg.items.slice(0, 5).map(({ item, quantity }) => (
-                      <li key={item.id} className="flex justify-between gap-2">
-                        <span className="truncate">{getLocalizedItem(item, language).name}</span>
-                        <span className="font-bold shrink-0">×{quantity}</span>
-                      </li>
-                    ))}
-                  </ul>
+            {/* Package Switcher Tabs */}
+            {resolvedPackages.length > 1 && (
+              <div className="px-5 pt-4 pb-2 border-b border-themeText/10 bg-themeBg/50 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="sample-menu-prev-btn"
+                  onClick={() =>
+                    setActiveSampleIndex(
+                      (prev) => (prev - 1 + resolvedPackages.length) % resolvedPackages.length
+                    )
+                  }
+                  aria-label={isHe ? 'תפריט קודם' : 'Previous menu'}
+                  className="w-8 h-8 rounded-full bg-themeCardBg border border-themeText/15 hover:border-themePrimary grid place-items-center text-themeText shrink-0"
+                >
+                  {isHe ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+                </button>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+                  {resolvedPackages.map((pkg, idx) => {
+                    const isActive = idx === activeSampleIndex;
+                    return (
+                      <button
+                        key={pkg.id}
+                        type="button"
+                        onClick={() => setActiveSampleIndex(idx)}
+                        aria-pressed={isActive}
+                        className={`whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold transition border ${
+                          isActive
+                            ? 'bg-themeHeaderBg text-themeHeaderTxt border-themeHeaderBg shadow-sm'
+                            : 'bg-themeCardBg text-themeText/80 border-themeText/15 hover:border-themePrimary'
+                        }`}
+                      >
+                        {isHe ? pkg.guestsLabelHe : pkg.guestsLabelEn}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => openPackageEditor(pkg)}
-                  className="mt-4 w-full py-2.5 px-3 rounded-xl bg-themeHeaderBg text-themeHeaderTxt font-bold text-xs md:text-sm hover:opacity-95 transition flex items-center justify-center gap-1.5"
+                  data-testid="sample-menu-next-btn"
+                  onClick={() =>
+                    setActiveSampleIndex((prev) => (prev + 1) % resolvedPackages.length)
+                  }
+                  aria-label={isHe ? 'תפריט הבא' : 'Next menu'}
+                  className="w-8 h-8 rounded-full bg-themeCardBg border border-themeText/15 hover:border-themePrimary grid place-items-center text-themeText shrink-0"
                 >
-                  <ShoppingBag size={15} />
-                  <span>{isHe ? 'פתיחה, עריכה והוספה לעגלה' : 'Customize & Apply Layout'}</span>
+                  {isHe ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
                 </button>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            )}
+
+            {/* Active Sample Menu Details */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-start">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-serif font-bold text-lg text-themeText">
+                    {isHe ? activeSamplePackage.nameHe : activeSamplePackage.nameEn}
+                  </h4>
+                  <p className="text-xs md:text-sm text-themeText/75 mt-1 leading-relaxed">
+                    {isHe
+                      ? activeSamplePackage.descriptionHe
+                      : activeSamplePackage.descriptionEn}
+                  </p>
+                </div>
+                <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-themeBg border border-themeText/15 text-themeText/85 shrink-0">
+                  {activeSampleIndex + 1} / {resolvedPackages.length}
+                </span>
+              </div>
+
+              <ul className="space-y-2 pt-2 border-t border-themeText/10">
+                {activeSamplePackage.items.map(({ item, quantity }) => {
+                  const local = getLocalizedItem(item, language);
+                  return (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-themeBg/80 border border-themeText/10 text-sm"
+                    >
+                      <span className="font-medium text-themeText truncate">{local.name}</span>
+                      <span className="font-bold text-themeText shrink-0 px-2 py-0.5 rounded-lg bg-themeCardBg border border-themeText/10 text-xs">
+                        ×{quantity}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            <div className="p-4 border-t border-themeText/15 bg-themeBg shrink-0">
+              <button
+                type="button"
+                onClick={() => openPackageEditor(activeSamplePackage)}
+                className="w-full py-3 px-4 rounded-xl bg-themeHeaderBg text-themeHeaderTxt font-bold text-sm hover:opacity-95 transition flex items-center justify-center gap-2 shadow-sm"
+              >
+                <ShoppingBag size={16} />
+                <span>{isHe ? 'פתיחה, עריכה והוספה לעגלה' : 'Customize & Apply Layout'}</span>
+              </button>
+            </div>
+          </>
+        )}
+      </AccessibleModal>
 
       {/* Package Editor Modal */}
       <AccessibleModal
