@@ -5,6 +5,11 @@ import type { NormalizedQuoteRequest } from './validation.js';
 
 export const SETUP_SERVICE_FEE = 1000;
 
+export function roundUpDistanceKm(distanceKm: number): number {
+  if (!Number.isFinite(distanceKm) || distanceKm <= 0) return 0;
+  return Math.ceil(distanceKm);
+}
+
 export function calculateDeliveryFeeAmount(
   distanceKm: number | null,
   _subtotal?: number,
@@ -12,9 +17,11 @@ export function calculateDeliveryFeeAmount(
   _calculationSettings?: Partial<CalculationSettings>
 ): number {
   if (distanceKm === null || distanceKm === undefined || distanceKm <= 0) return 0;
+  const billableDistanceKm = roundUpDistanceKm(distanceKm);
+  if (billableDistanceKm <= 0) return 0;
   const baseFee = Number(appConfig?.delivery_base_fee ?? appConfig?.delivery_fee ?? 150);
   const perKm = Number(appConfig?.delivery_price_per_km ?? 4.5);
-  const fee = baseFee + (distanceKm * perKm);
+  const fee = baseFee + (billableDistanceKm * perKm);
   return Math.round(fee);
 }
 

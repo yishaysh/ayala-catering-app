@@ -96,7 +96,7 @@ const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: numbe
     Math.sin(dLon / 2) *
     Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.max(0, Math.round(R * c * 1.25));
+  return Math.max(0, Math.ceil(R * c * 1.25));
 };
 
 interface SubmittedQuoteReceipt {
@@ -572,7 +572,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose }) => {
     }
     const parsed = Number(trimmed);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      setCustomerDetails({ distanceKm: parsed, resolvedLocation: '' });
+      setCustomerDetails({ distanceKm: Math.ceil(parsed), resolvedLocation: '' });
+    }
+  };
+
+  const handleDistanceInputBlur = () => {
+    markTouched('distanceKm');
+    const trimmed = distanceInput.trim();
+    if (trimmed === '') return;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      const roundedUp = Math.ceil(parsed);
+      setDistanceInput(String(roundedUp));
+      setCustomerDetails({ distanceKm: roundedUp, resolvedLocation: '' });
     }
   };
 
@@ -1537,7 +1549,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose }) => {
                             step="any"
                             value={distanceInput}
                             onChange={(e) => handleDistanceInputChange(e.target.value)}
-                            onBlur={() => markTouched('distanceKm')}
+                            onBlur={handleDistanceInputBlur}
                             disabled={!!detectedLocationName}
                             aria-invalid={shouldShowFieldError('distanceKm', distanceInput)}
                             placeholder={isHe ? 'לדוגמה: 25' : 'e.g. 25'}

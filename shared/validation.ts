@@ -304,17 +304,20 @@ export function validateQuoteRequest(
           he: 'מרחק המשלוח חייב להיות מספר תקין ולא שלילי (0 עד 500 ק"מ).',
           en: 'Delivery distance must be a valid non-negative number (0 to 500 km).',
         });
-      } else if (
-        typeof options.maxDeliveryDistanceKm === 'number' &&
-        options.maxDeliveryDistanceKm > 0 &&
-        distNum > options.maxDeliveryDistanceKm
-      ) {
-        addFieldError('distanceKm', {
-          he: `המרחק חורג מטווח המשלוח המוגדר (${options.maxDeliveryDistanceKm} ק"מ). ניתן לתאם מול איילה או לבחור באיסוף עצמי.`,
-          en: `Distance exceeds configured delivery range (${options.maxDeliveryDistanceKm} km). Choose pickup or contact Ayala.`,
-        });
       } else {
-        distanceKm = Math.round(distNum * 10) / 10;
+        const roundedUpDist = Math.ceil(distNum);
+        if (
+          typeof options.maxDeliveryDistanceKm === 'number' &&
+          options.maxDeliveryDistanceKm > 0 &&
+          roundedUpDist > options.maxDeliveryDistanceKm
+        ) {
+          addFieldError('distanceKm', {
+            he: `המרחק חורג מטווח המשלוח המוגדר (${options.maxDeliveryDistanceKm} ק"מ). ניתן לתאם מול איילה או לבחור באיסוף עצמי.`,
+            en: `Distance exceeds configured delivery range (${options.maxDeliveryDistanceKm} km). Choose pickup or contact Ayala.`,
+          });
+        } else {
+          distanceKm = roundedUpDist;
+        }
       }
     }
   }

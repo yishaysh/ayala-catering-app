@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateDeliveryFeeAmount } from '../shared/pricing.js';
+import { calculateDeliveryFeeAmount, roundUpDistanceKm } from '../shared/pricing.js';
 import {
   getJerusalemParts,
   jerusalemWallClockToUtcMs,
@@ -204,6 +204,20 @@ describe('validateQuoteRequest and idempotency serialization', () => {
     expect(overRange.fieldErrors.distanceKm).toBeDefined();
   });
 
+  it('rounds fractional delivery distance up to the next whole km (10.3 -> 11)', () => {
+    const res = validateQuoteRequest(
+      {
+        ...validPickupQuote,
+        deliveryMethod: 'delivery',
+        deliveryAddress: 'תל אביב, הרצל 10',
+        distanceKm: 10.3,
+      },
+      { leadTimeHours: 48, now: fixedNow }
+    );
+    expect(res.valid).toBe(true);
+    expect(res.normalized?.distanceKm).toBe(11);
+  });
+
   it('changes idempotency serialization whenever address or event type changes', () => {
     const baseDelivery: QuoteRequestInput = {
       ...validPickupQuote,
@@ -265,5 +279,15 @@ describe('calculateDeliveryFeeAmount', () => {
         delivery_price_per_km: 6,
       })
     ).toBe(260);
+  });
+
+  it('always rounds fractional km up to the next whole km (e.g. 10.3 km -> 11 km)', () => {
+    expect(roundUpDistanceKm(10.3)).toBe(11);
+    expect(roundUpDistanceKm(10.0)).toBe(10);
+    expect(roundUpDistanceKm(0.1)).toBe(1);
+    expect(roundUpDistanceKm(0)).toBe(0);
+    // 10.3 km bills as 11 km: 150 + (11 * 4.5) = 199.5 -> 200
+    expect(calculateDeliveryFeeAmount(10.3)).toBe(calculateDeliveryFeeAmount(11));
+    expect(calculateDeliveryFeeAmount(10.3)).toBe(200);
   });
 });
