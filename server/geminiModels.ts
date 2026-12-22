@@ -141,12 +141,18 @@ function isTestEnvironment(): boolean {
   return Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
 }
 
-export async function discoverGeminiFlashModels(
+interface DiscoveryInternalResult {
+  models: string[];
+  upstreamStatus?: number;
+  upstreamError?: string;
+}
+
+async function fetchGeminiFlashModels(
   apiKey: string,
   options: DiscoverGeminiModelsOptions = {}
-): Promise<string[]> {
+): Promise<DiscoveryInternalResult> {
   const trimmedKey = (apiKey || '').trim();
-  if (!trimmedKey) return [];
+  if (!trimmedKey) return { models: [] };
 
   const nowFn = options.now ?? (() => Date.now());
   const nowMs = nowFn();
@@ -158,19 +164,19 @@ export async function discoverGeminiFlashModels(
     discoveryCache.apiKeyHash === keyHash &&
     nowMs - discoveryCache.fetchedAt < MODEL_DISCOVERY_TTL_MS
   ) {
-    return discoveryCache.models;
+    return { models: discoveryCache.models };
   }
 
   const liveAllowedInTest =
     Boolean(options.allowInTest) || process.env.FORCE_LIVE_MODEL_DISCOVERY_IN_TEST === '1';
   if (isTestEnvironment() && !liveAllowedInTest) {
-    return discoveryCache && discoveryCache.apiKeyHash === keyHash ? discoveryCache.models : [];
+    return {
+      models: discoveryCache && discoveryCache.apiKeyHash === keyHash ? discoveryCache.models : [],
+    };
   }
 
   const fetchFn = options.fetchImpl ?? fetch;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
-    trimmedKey
-  )}&pageSize=100`;
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100';
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MODEL_DISCOVERY_TIMEOUT_MS);
@@ -178,10 +184,18 @@ export async function discoverGeminiFlashModels(
   try {
     const resp = await fetchFn(endpoint, {
       method: 'GET',
+      headers: {
+        'x-goog-api-key': trimmedKey,
+      },
       signal: controller.signal,
     });
     if (!resp.ok) {
-      return discoveryCache && discoveryCache.apiKeyHash === keyHash ? discoveryCache.models : [];
+      const errText = await resp.text().catch(() => '');
+      return {
+        models: discoveryCache && discoveryCache.apiKeyHash === keyHash ? discoveryCache.models : [],
+        upstreamStatus: resp.status,
+        upstreamError: errText.slice(0, 600),
+      };
     }
 
     const payload = (await resp.json()) as GoogleListModelsResponse;
@@ -207,12 +221,23 @@ export async function discoverGeminiFlashModels(
       fetchedAt: nowMs,
       models: sorted,
     };
-    return sorted;
-  } catch {
-    return discoveryCache && discoveryCache.apiKeyHash === keyHash ? discoveryCache.models : [];
+    return { models: sorted, upstreamStatus: 200 };
+  } catch (err) {
+    return {
+      models: discoveryCache && discoveryCache.apiKeyHash === keyHash ? discoveryCache.models : [],
+      upstreamError: err instanceof Error ? err.message : 'Discovery request failed',
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function discoverGeminiFlashModels(
+  apiKey: string,
+  options: DiscoverGeminiModelsOptions = {}
+): Promise<string[]> {
+  const result = await fetchGeminiFlashModels(apiKey, options);
+  return result.models;
 }
 
 export interface ResolveGeminiModelsOptions extends DiscoverGeminiModelsOptions {
@@ -238,6 +263,8 @@ export interface GeminiModelsHealthResult {
   configuredModels: string[];
   discoveredFlashModels: string[];
   missingModels: string[];
+  upstreamStatus?: number;
+  upstreamError?: string;
 }
 
 export async function checkGeminiModelsHealth(
@@ -250,10 +277,11 @@ export async function checkGeminiModelsHealth(
       : parseEnvGeminiModels(options.envSource);
   const configuredModels = dedupeModels([...envModels, ...GEMINI_FAILOVER_MODELS]);
 
-  const discoveredFlashModels = await discoverGeminiFlashModels(apiKey, {
+  const discovery = await fetchGeminiFlashModels(apiKey, {
     ...options,
     forceRefresh: options.forceRefresh ?? true,
   });
+  const discoveredFlashModels = discovery.models;
 
   const activeSet = new Set(discoveredFlashModels);
   const missingModels = configuredModels.filter((m) => !activeSet.has(m));
@@ -270,6 +298,8 @@ export async function checkGeminiModelsHealth(
     configuredModels,
     discoveredFlashModels,
     missingModels,
+    ...(discovery.upstreamStatus !== undefined ? { upstreamStatus: discovery.upstreamStatus } : {}),
+    ...(discovery.upstreamError ? { upstreamError: discovery.upstreamError } : {}),
   };
 }
 
