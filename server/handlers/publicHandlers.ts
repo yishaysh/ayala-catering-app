@@ -20,6 +20,11 @@ import { generateOpaqueToken, generateReferenceCode, sha256Hex } from '../crypto
 import { sanitizeDbError, type SqlQueryFn } from '../db.js';
 import type { ServerEnv } from '../env.js';
 import {
+  isOverloadOrTransientError,
+  resolveGeminiModelsToTry,
+  shouldDisableThinkingForModel,
+} from '../geminiModels.js';
+import {
   authenticateAdminRequest,
   getClientIp,
   getQueryParams,
@@ -728,7 +733,7 @@ export async function handlePublicAiMenu(
     });
   }
 
-  if (!deps.env.geminiApiKey || !deps.env.geminiModel) {
+  if (!deps.env.geminiApiKey) {
     return sendJson(res, 503, {
       code: 'AI_UNAVAILABLE',
       fallbackToManual: true,
@@ -794,11 +799,32 @@ export async function handlePublicAiMenu(
       catalog: catalogSummary,
     });
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      deps.env.geminiModel
-    )}:generateContent`;
+    const envOverrideModels =
+      deps.env.geminiModels && deps.env.geminiModels.length > 0
+        ? deps.env.geminiModels
+        : deps.env.geminiModel
+          ? [deps.env.geminiModel]
+          : undefined;
 
-    const callModelOnce = async (): Promise<{ status: number; json?: unknown; text?: string }> => {
+    const modelsToTry = await resolveGeminiModelsToTry(deps.env.geminiApiKey, {
+      envModels: envOverrideModels,
+      fetchImpl: fetchFn,
+    });
+
+    const callModelOnce = async (
+      model: string
+    ): Promise<{ status: number; json?: unknown; text?: string }> => {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent`;
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        temperature: 0.4,
+      };
+      if (shouldDisableThinkingForModel(model)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15000);
       try {
@@ -811,10 +837,7 @@ export async function handlePublicAiMenu(
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.4,
-            },
+            generationConfig,
           }),
           signal: controller.signal,
         });
@@ -827,18 +850,19 @@ export async function handlePublicAiMenu(
       }
     };
 
-    const MAX_ATTEMPTS = 3;
-    const BASE_DELAY_MS = 500;
-    const isRetryableStatus = (s: number) => s === 429 || s === 503;
+    let lastStatus = 503;
+    let lastErrorText = '';
+    let sawOverload = false;
+    let sawEmptyValidSuggestion = false;
+    let winningProposal: {
+      items: Array<{ menuItem: MenuItem; quantity: number; note?: string }>;
+      explanation: string;
+    } | null = null;
 
-    let result: { status: number; json?: unknown; text?: string } = {
-      status: 504,
-      text: 'AI request timed out',
-    };
-
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    for (const model of modelsToTry) {
+      let result: { status: number; json?: unknown; text?: string };
       try {
-        result = await callModelOnce();
+        result = await callModelOnce(model);
       } catch (err) {
         result = {
           status: 504,
@@ -846,27 +870,110 @@ export async function handlePublicAiMenu(
         };
       }
 
-      if (result.status === 200 && result.json) {
-        break;
+      if (result.status !== 200 || !result.json) {
+        lastStatus = result.status;
+        lastErrorText = result.text ?? '';
+        if (isOverloadOrTransientError(result.status, lastErrorText)) {
+          sawOverload = true;
+        }
+        console.error(
+          `[/api/public/ai-menu] Upstream Gemini error (model=${model}, status=${result.status}):`,
+          lastErrorText
+        );
+        // Auth/permission errors (401/403) apply to all models for this API key — fail fast
+        if (result.status === 401 || result.status === 403) {
+          break;
+        }
+        // Fail over to next model on 404, 429, 5xx, timeouts, and transient network errors
+        continue;
       }
 
-      if (!isRetryableStatus(result.status) || attempt === MAX_ATTEMPTS) {
-        break;
+      const candidates = (
+        result.json as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
+      ).candidates;
+      const rawText = candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!rawText.trim()) {
+        console.error(`[/api/public/ai-menu] Upstream Gemini empty response (model=${model})`);
+        lastStatus = 502;
+        continue;
       }
 
-      await new Promise((r) => setTimeout(r, BASE_DELAY_MS * Math.pow(2, attempt - 1)));
+      let parsed: {
+        items?: Array<{ id?: unknown; name?: unknown; quantity?: unknown; note?: unknown }>;
+        explanation?: unknown;
+      };
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        console.error(
+          `[/api/public/ai-menu] Upstream Gemini malformed JSON body (model=${model}):`,
+          rawText
+        );
+        lastStatus = 502;
+        continue;
+      }
+
+      const validatedItems: Array<{ menuItem: MenuItem; quantity: number; note?: string }> = [];
+      const seenIds = new Set<string>();
+      for (const row of Array.isArray(parsed.items) ? parsed.items : []) {
+        const id = typeof row?.id === 'string' ? row.id.trim() : '';
+        const rawName = typeof row?.name === 'string' ? row.name.trim() : '';
+        const realItem =
+          (id ? itemById.get(id) : undefined) ??
+          (rawName
+            ? itemByName.get(rawName) ?? itemByName.get(rawName.toLowerCase())
+            : undefined);
+        if (!realItem || seenIds.has(realItem.id)) continue;
+        const qtyRaw = Number(row.quantity);
+        const qty = Number.isFinite(qtyRaw) ? Math.max(1, Math.min(50, Math.round(qtyRaw))) : 1;
+        seenIds.add(realItem.id);
+        validatedItems.push({
+          menuItem: realItem,
+          quantity: qty,
+          note: typeof row.note === 'string' ? row.note.trim().slice(0, 150) : undefined,
+        });
+      }
+
+      if (validatedItems.length === 0) {
+        sawEmptyValidSuggestion = true;
+        lastStatus = 502;
+        continue;
+      }
+
+      winningProposal = {
+        items: validatedItems,
+        explanation:
+          typeof parsed.explanation === 'string' ? parsed.explanation.trim().slice(0, 1200) : '',
+      };
+      break;
     }
 
-    if (result.status !== 200 || !result.json) {
-      console.error(
-        `[/api/public/ai-menu] Upstream Gemini error (status=${result.status}):`,
-        result.text ?? ''
-      );
-      // Permanent 400/401/403/404 are NEVER retried and are mapped honestly
-      const isConfigErr = [400, 401, 403, 404].includes(result.status);
+    if (!winningProposal) {
+      if (sawOverload) {
+        return sendJson(res, 503, {
+          code: 'AI_OVERLOADED',
+          upstreamStatus: lastStatus,
+          fallbackToManual: true,
+          errorHe:
+            'השף הדיגיטלי עמוס כרגע באופן זמני. נסו שוב בעוד מספר רגעים או הרכיבו בקשה ישירות מהתפריט והמחשבון.',
+          errorEn:
+            'The AI planner is temporarily experiencing high demand. Please try again shortly or build your menu manually.',
+        });
+      }
+      if (sawEmptyValidSuggestion) {
+        return sendJson(res, 502, {
+          code: 'AI_EMPTY_OR_INVALID_SUGGESTION',
+          fallbackToManual: true,
+          errorHe:
+            'השף הדיגיטלי לא החזיר פריטים תקינים מהתפריט. ניתן להשתמש במחשבון או להוסיף מנות ידנית.',
+          errorEn:
+            'No valid available menu items were returned. Please build your quote from the menu.',
+        });
+      }
+      const isConfigErr = [400, 401, 403, 404].includes(lastStatus);
       return sendJson(res, isConfigErr ? 503 : 502, {
         code: isConfigErr ? 'AI_MODEL_MISCONFIGURED' : 'AI_UPSTREAM_ERROR',
-        upstreamStatus: result.status,
+        upstreamStatus: lastStatus,
         fallbackToManual: true,
         errorHe: isConfigErr
           ? 'שירות השף הדיגיטלי אינו מוגדר כראוי כרגע. ניתן לבחור מנות או חבילות מוכנות ישירות מהתפריט.'
@@ -877,63 +984,11 @@ export async function handlePublicAiMenu(
       });
     }
 
-    const candidates = (result.json as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }).candidates;
-    const rawText = candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    let parsed: {
-      items?: Array<{ id?: unknown; name?: unknown; quantity?: unknown; note?: unknown }>;
-      explanation?: unknown;
-    };
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      console.error(
-        `[/api/public/ai-menu] Upstream Gemini malformed JSON body:`,
-        rawText
-      );
-      return sendJson(res, 502, {
-        code: 'AI_UPSTREAM_ERROR',
-        upstreamStatus: result.status,
-        fallbackToManual: true,
-        errorHe: 'לא הצלחנו לקבל הצעה כרגע מהשף הדיגיטלי. ניתן להרכיב בקשה דרך התפריט או המחשבון.',
-        errorEn: 'Unable to reach AI planner right now. You can select dishes manually from the menu.',
-      });
-    }
-
-    const validatedItems: Array<{ menuItem: MenuItem; quantity: number; note?: string }> = [];
-    const seenIds = new Set<string>();
-    for (const row of Array.isArray(parsed.items) ? parsed.items : []) {
-      const id = typeof row?.id === 'string' ? row.id.trim() : '';
-      const rawName = typeof row?.name === 'string' ? row.name.trim() : '';
-      const realItem =
-        (id ? itemById.get(id) : undefined) ??
-        (rawName
-          ? itemByName.get(rawName) ?? itemByName.get(rawName.toLowerCase())
-          : undefined);
-      if (!realItem || seenIds.has(realItem.id)) continue;
-      const qtyRaw = Number(row.quantity);
-      const qty = Number.isFinite(qtyRaw) ? Math.max(1, Math.min(50, Math.round(qtyRaw))) : 1;
-      seenIds.add(realItem.id);
-      validatedItems.push({
-        menuItem: realItem,
-        quantity: qty,
-        note: typeof row.note === 'string' ? row.note.trim().slice(0, 150) : undefined,
-      });
-    }
-
-    if (validatedItems.length === 0) {
-      return sendJson(res, 502, {
-        code: 'AI_EMPTY_OR_INVALID_SUGGESTION',
-        fallbackToManual: true,
-        errorHe: 'השף הדיגיטלי לא החזיר פריטים תקינים מהתפריט. ניתן להשתמש במחשבון או להוסיף מנות ידנית.',
-        errorEn: 'No valid available menu items were returned. Please build your quote from the menu.',
-      });
-    }
-
     sendJson(res, 200, {
       ok: true,
       proposal: {
-        items: validatedItems,
-        explanation: typeof parsed.explanation === 'string' ? parsed.explanation.trim().slice(0, 1200) : '',
+        items: winningProposal.items,
+        explanation: winningProposal.explanation,
         requiresDietaryConfirmation,
       },
     });

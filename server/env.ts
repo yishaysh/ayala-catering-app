@@ -2,6 +2,7 @@
 // Never import this module from client components under src/.
 
 import { CANONICAL_SITE_URL } from '../shared/config.js';
+import { parseEnvGeminiModels } from './geminiModels.js';
 
 export interface ServerEnv {
   databaseUrl: string;
@@ -10,6 +11,7 @@ export interface ServerEnv {
   sessionSecret: string;
   geminiApiKey: string;
   geminiModel: string;
+  geminiModels?: string[];
   cloudinaryCloudName: string;
   cloudinaryApiKey: string;
   cloudinaryApiSecret: string;
@@ -46,6 +48,7 @@ export function getServerEnv(source: Record<string, string | undefined> = proces
     ''
   ).trim();
   const geminiModel = (source.GEMINI_MODEL || source.VITE_GEMINI_MODEL || '').trim();
+  const geminiModels = parseEnvGeminiModels(source);
 
   const siteUrlRaw = (source.SITE_URL || CANONICAL_SITE_URL).trim();
   const siteUrl = siteUrlRaw.endsWith('/') ? siteUrlRaw : `${siteUrlRaw}/`;
@@ -57,6 +60,7 @@ export function getServerEnv(source: Record<string, string | undefined> = proces
     sessionSecret: (source.SESSION_SECRET || '').trim(),
     geminiApiKey,
     geminiModel,
+    geminiModels,
     cloudinaryCloudName: (source.CLOUDINARY_CLOUD_NAME || source.VITE_CLOUDINARY_CLOUD_NAME || '').trim(),
     cloudinaryApiKey: (source.CLOUDINARY_API_KEY || source.VITE_CLOUDINARY_API_KEY || '').trim(),
     cloudinaryApiSecret: (source.CLOUDINARY_API_SECRET || source.VITE_CLOUDINARY_API_SECRET || '').trim(),

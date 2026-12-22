@@ -731,25 +731,45 @@ describe('P1 Quote validation, persistence, idempotency, and scoped viewer', () 
   });
 });
 
-describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
-  it('does not retry 404 model configuration errors 6 times and filters unknown/unavailable AI dish IDs', async () => {
+describe('P1 AI menu failover & P3 Review moderation flow', () => {
+  it('fails fast on 401 auth errors, fails over across models on 404, and filters unknown/unavailable AI dish IDs', async () => {
     const db = createMockDb();
-    let callCount = 0;
+    let authCallCount = 0;
 
-    const brokenFetch: typeof fetch = async () => {
-      callCount += 1;
+    const authBrokenFetch: typeof fetch = async () => {
+      authCallCount += 1;
+      return new Response('invalid api key', { status: 401 });
+    };
+
+    const authFailRes = createMockRes();
+    await handlePublicAiMenu(
+      createMockReq({ method: 'POST', body: { prompt: 'אירוע חלבי ל-20 אורחים', adults: 20 } }),
+      authFailRes.res,
+      { queryFn: db.queryFn, env: createTestEnv(), fetchImpl: authBrokenFetch }
+    );
+    expect(authCallCount).toBe(1);
+    expect(authFailRes.res.statusCode).toBe(503);
+    expect(authFailRes.getJson()).toMatchObject({
+      code: 'AI_MODEL_MISCONFIGURED',
+      upstreamStatus: 401,
+      fallbackToManual: true,
+    });
+
+    let notFoundCalls = 0;
+    const all404Fetch: typeof fetch = async () => {
+      notFoundCalls += 1;
       return new Response('model not found', { status: 404 });
     };
 
-    const failFastRes = createMockRes();
+    const fail404Res = createMockRes();
     await handlePublicAiMenu(
-      createMockReq({ method: 'POST', body: { prompt: 'אירוע חלבי ל-20 אורחים', adults: 20 } }),
-      failFastRes.res,
-      { queryFn: db.queryFn, env: createTestEnv(), fetchImpl: brokenFetch }
+      createMockReq({ method: 'POST', ip: '198.51.100.12', body: { prompt: 'אירוע חלבי ל-20 אורחים', adults: 20 } }),
+      fail404Res.res,
+      { queryFn: db.queryFn, env: createTestEnv(), fetchImpl: all404Fetch }
     );
-    expect(callCount).toBe(1);
-    expect(failFastRes.res.statusCode).toBe(503);
-    expect(failFastRes.getJson()).toMatchObject({
+    expect(notFoundCalls).toBe(5);
+    expect(fail404Res.res.statusCode).toBe(503);
+    expect(fail404Res.getJson()).toMatchObject({
       code: 'AI_MODEL_MISCONFIGURED',
       fallbackToManual: true,
     });
@@ -793,16 +813,16 @@ describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
     expect(proposal.requiresDietaryConfirmation).toBe(true);
   });
 
-  it('sends slim dish fields (name, category, price), retries 429/503 with exponential backoff up to 3 attempts, and logs full upstream errors before 502 fallback', async () => {
+  it('sends slim dish fields (name, category, price), fails over across models on 429/503, and returns clean 503 when all models are overloaded', async () => {
     const db = createMockDb();
     const requestBodies: Array<Record<string, unknown>> = [];
-    const callTimestamps: number[] = [];
+    const calledUrls: string[] = [];
 
-    // Case 1: 429 -> 503 -> 200 succeeds on attempt 3 and resolves dishes returned by name
-    const transientFetch: typeof fetch = async (_url, init) => {
-      callTimestamps.push(Date.now());
+    // Case 1: 429 -> 503 -> 200 succeeds on fallback model 3 and resolves dishes returned by name
+    const transientFetch: typeof fetch = async (url, init) => {
+      calledUrls.push(String(url));
       requestBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
-      const attempt = callTimestamps.length;
+      const attempt = calledUrls.length;
       if (attempt === 1) {
         return new Response('Rate limit exceeded', { status: 429 });
       }
@@ -836,19 +856,12 @@ describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
       retryOkRes.res,
       { queryFn: db.queryFn, env: createTestEnv(), fetchImpl: transientFetch }
     );
-    expect(callTimestamps.length).toBe(3);
+    expect(calledUrls.length).toBe(3);
     expect(retryOkRes.res.statusCode).toBe(200);
     const okPayload = retryOkRes.getJson<{
       proposal: { items: Array<{ menuItem: { id: string; name: string } }> };
     }>();
     expect(okPayload.proposal.items.map((i) => i.menuItem.id)).toEqual(['dish-1']);
-
-    // Verify exponential backoff timing (500ms between attempt 1->2, 1000ms between attempt 2->3)
-    const gap1 = callTimestamps[1] - callTimestamps[0];
-    const gap2 = callTimestamps[2] - callTimestamps[1];
-    expect(gap1).toBeGreaterThanOrEqual(400);
-    expect(gap2).toBeGreaterThanOrEqual(850);
-    expect(gap2).toBeGreaterThan(gap1);
 
     // Verify prompt catalog contains ONLY name, category, and price (no full description/metadata)
     const sentContents = requestBodies[0].contents as Array<{ parts: Array<{ text: string }> }>;
@@ -859,7 +872,7 @@ describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
       { name: 'סלט חגיגי', category: 'Salads', price: 120 },
     ]);
 
-    // Case 2: Persistent 503 caps at 3 attempts, logs full upstream body (>300 chars), and returns Hebrew/English 502 fallback
+    // Case 2: Persistent 503 across all failover models logs full upstream body and returns clean Hebrew/English 503
     const longErrorBody = `UPSTREAM_DETAIL_${'X'.repeat(350)}_END`;
     let persistentCalls = 0;
     const persistent503Fetch: typeof fetch = async () => {
@@ -880,8 +893,8 @@ describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
         { queryFn: db.queryFn, env: createTestEnv(), fetchImpl: persistent503Fetch }
       );
 
-      expect(persistentCalls).toBe(3);
-      expect(failRes.res.statusCode).toBe(502);
+      expect(persistentCalls).toBe(5);
+      expect(failRes.res.statusCode).toBe(503);
       const failJson = failRes.getJson<{
         code: string;
         upstreamStatus: number;
@@ -889,13 +902,13 @@ describe('P1 AI menu fail-fast & P3 Review moderation flow', () => {
         errorHe: string;
         errorEn: string;
       }>();
-      expect(failJson.code).toBe('AI_UPSTREAM_ERROR');
+      expect(failJson.code).toBe('AI_OVERLOADED');
       expect(failJson.upstreamStatus).toBe(503);
       expect(failJson.fallbackToManual).toBe(true);
       expect(failJson.errorHe.length).toBeGreaterThan(10);
       expect(failJson.errorEn.length).toBeGreaterThan(10);
 
-      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledTimes(5);
       expect(String(errSpy.mock.calls[0][0])).toContain('status=503');
       expect(String(errSpy.mock.calls[0][1])).toBe(longErrorBody);
     } finally {

@@ -2,6 +2,7 @@
 
 import { sha1Hex, generateOpaqueToken, sha256Hex, signSessionToken, verifyAdminCredential } from '../crypto.js';
 import { sanitizeDbError } from '../db.js';
+import { checkGeminiModelsHealth } from '../geminiModels.js';
 import {
   ADMIN_SESSION_TTL_SECONDS,
   authenticateAdminRequest,
@@ -699,16 +700,41 @@ export async function handleAdminSettings(
   res: ApiResponseLike,
   deps: HandlerDeps
 ): Promise<void> {
-  if (getQueryParams(req).get('resource') === 'push') {
+  const resource = getQueryParams(req).get('resource');
+  if (resource === 'push') {
     return handleAdminPush(req, res, deps);
   }
   if (!requireAdminOrReject(req, res, deps)) return;
+  if (resource === 'ai-health') {
+    if (!requireMethod(req, res, ['GET'])) return;
+    if (!deps.env.geminiApiKey) {
+      return sendJson(res, 200, {
+        ok: false,
+        configuredModels: [],
+        discoveredFlashModels: [],
+        missingModels: [],
+      });
+    }
+    const health = await checkGeminiModelsHealth(deps.env.geminiApiKey, {
+      envModels: deps.env.geminiModels,
+      fetchImpl: deps.fetchImpl,
+      forceRefresh: true,
+    });
+    return sendJson(res, 200, health);
+  }
   const method = requireMethod(req, res, ['GET', 'PUT']);
   if (!method) return;
 
   try {
     if (method === 'GET') {
       const hydrated = await loadHydratedSettings(deps.queryFn, deps.env);
+      if (deps.env.geminiApiKey) {
+        void checkGeminiModelsHealth(deps.env.geminiApiKey, {
+          envModels: deps.env.geminiModels,
+          fetchImpl: deps.fetchImpl,
+          forceRefresh: false,
+        }).catch(() => {});
+      }
       return sendJson(res, 200, { settings: hydrated });
     }
 
